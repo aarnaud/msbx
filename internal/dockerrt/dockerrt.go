@@ -79,13 +79,13 @@ type RunnerSpec struct {
 	// in this container's netns: NET_ADMIN for the setup (dropped before the
 	// guest boots), /dev/net/tun, IPv6 enabled in the netns so guest IPv6 can
 	// be rejected actively, and the egress network.
-	CapAdd   []string
-	CPUs     float64
-	MemBytes int64 // container memory limit (guest RAM + VMM overhead)
-	Pids     int64
+	CapAdd       []string
+	CPUs         float64
+	MemBytes     int64 // container memory limit (guest RAM + VMM overhead)
+	Pids         int64
 	Network      string // docker network ("none" without GuestNetwork)
 	GuestNetwork bool
-	Labels   map[string]string
+	Labels       map[string]string
 }
 
 // RunnerHostConfig is the hardened HostConfig for every runner. Each entry is
@@ -142,7 +142,7 @@ func RunnerHostConfig(s RunnerSpec) (*container.HostConfig, error) {
 		ReadonlyRootfs: true,
 		Sysctls:        sysctls,
 		Tmpfs:          tmpfs,
-		GroupAdd: append([]string{strconv.Itoa(int(kvmGID))}, s.GroupAdd...),
+		GroupAdd:       append([]string{strconv.Itoa(int(kvmGID))}, s.GroupAdd...),
 		Mounts: append([]mount.Mount{{
 			Type: mount.TypeBind, Source: s.RunDir, Target: "/run/msbx",
 		}}, s.Binds...),

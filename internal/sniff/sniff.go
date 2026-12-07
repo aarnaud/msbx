@@ -101,10 +101,10 @@ func peekSNI(r *bufio.Reader) (string, error) {
 
 func parseClientHello(b []byte) (string, error) {
 	p := parser{b: b}
-	p.skip(2 + 32)           // version, random
-	p.skip(int(p.u8()))      // session id
-	p.skip(int(p.u16()))     // cipher suites
-	p.skip(int(p.u8()))      // compression methods
+	p.skip(2 + 32)       // version, random
+	p.skip(int(p.u8()))  // session id
+	p.skip(int(p.u16())) // cipher suites
+	p.skip(int(p.u8()))  // compression methods
 	if p.err != nil || p.left() == 0 {
 		return "", ErrNoSNI // no extensions
 	}

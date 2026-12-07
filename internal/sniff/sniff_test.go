@@ -71,8 +71,8 @@ func TestNoSNI(t *testing.T) {
 func TestMalformedTLS(t *testing.T) {
 	for _, in := range [][]byte{
 		{0x16, 0x03, 0x01, 0x00, 0x05, 0x01, 0x00, 0x00, 0xff, 0x03}, // length beyond data
-		{0x16, 0x03, 0x01, 0x40, 0x01},                                // record too large
-		{0x16, 0x03, 0x01, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00},        // not a ClientHello
+		{0x16, 0x03, 0x01, 0x40, 0x01},                               // record too large
+		{0x16, 0x03, 0x01, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00},       // not a ClientHello
 	} {
 		if res, err := Sniff(bufio.NewReaderSize(bytes.NewReader(in), MaxClientHello)); err == nil {
 			t.Errorf("%x accepted: %+v", in, res)
@@ -83,9 +83,9 @@ func TestMalformedTLS(t *testing.T) {
 func TestHTTPHost(t *testing.T) {
 	for in, want := range map[string]string{
 		"GET / HTTP/1.1\r\nHost: Example.com:8080\r\nAccept: */*\r\n\r\n": "example.com",
-		"POST /x HTTP/1.0\r\nhost:  deb.debian.org\r\n\r\nbody":            "deb.debian.org",
-		"GET / HTTP/1.1\r\nHost: [::1]:80\r\n\r\n":                          "::1",
-		"GET / HTTP/1.1\r\nAccept: */*\r\n\r\n":                             "",
+		"POST /x HTTP/1.0\r\nhost:  deb.debian.org\r\n\r\nbody":           "deb.debian.org",
+		"GET / HTTP/1.1\r\nHost: [::1]:80\r\n\r\n":                        "::1",
+		"GET / HTTP/1.1\r\nAccept: */*\r\n\r\n":                           "",
 	} {
 		res, err := Sniff(bufio.NewReaderSize(strings.NewReader(in), MaxHTTPHead))
 		if err != nil || res.Kind != HTTP || res.Name != want {
@@ -110,7 +110,9 @@ func TestForbidden403(t *testing.T) {
 func TestHTTPHostDoesNotWaitForMoreBytes(t *testing.T) {
 	a, b := net.Pipe()
 	defer a.Close()
-	go func() { _, _ = b.Write([]byte("GET / HTTP/1.1\r\nHost: 140.82.114.4\r\nUser-Agent: Go-http-client/1.1\r\nAccept-Encoding: gzip\r\n\r\n")) }()
+	go func() {
+		_, _ = b.Write([]byte("GET / HTTP/1.1\r\nHost: 140.82.114.4\r\nUser-Agent: Go-http-client/1.1\r\nAccept-Encoding: gzip\r\n\r\n"))
+	}()
 	_ = a.SetReadDeadline(time.Now().Add(2 * time.Second))
 	t0 := time.Now()
 	res, err := Sniff(bufio.NewReaderSize(a, MaxHTTPHead))
