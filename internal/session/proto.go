@@ -34,18 +34,39 @@ const Scrollback = 64 << 10
 
 // Ops.
 const (
-	OpOpen     = "open"     // start a session (argv, tty...) and stream it
-	OpAttach   = "attach"   // stream an existing session (by ID or Name)
-	OpList     = "list"     // list sessions
-	OpDetach   = "detach"   // in-stream: this client leaves, session keeps running
-	OpKick     = "kick"     // detach every client of a session (msbx detach)
-	OpResize   = "resize"   // in-stream: window size
-	OpSignal   = "signal"   // in-stream: signal the session's process group
-	OpEOF      = "eof"      // in-stream: close the session's stdin (non-tty)
-	OpPoweroff = "poweroff" // stop every process, sync, power off
-	OpSetTime  = "settime"  // set the guest wall clock (resume, phase j)
-	OpPorts    = "ports"    // list TCP sockets listening in the guest (read-only)
+	OpOpen       = "open"        // start a session (argv, tty...) and stream it
+	OpAttach     = "attach"      // stream an existing session (by ID or Name)
+	OpList       = "list"        // list sessions
+	OpDetach     = "detach"      // in-stream: this client leaves, session keeps running
+	OpKick       = "kick"        // detach every client of a session (msbx detach)
+	OpResize     = "resize"      // in-stream: window size
+	OpSignal     = "signal"      // in-stream: signal the session's process group
+	OpEOF        = "eof"         // in-stream: close the session's stdin (non-tty)
+	OpPoweroff   = "poweroff"    // stop every process, sync, power off
+	OpSetTime    = "settime"     // set the guest wall clock (resume, phase j)
+	OpPorts      = "ports"       // list TCP sockets listening in the guest (read-only)
+	OpDisks      = "disks"       // statfs of the guest's read-write disks
+	OpTrim       = "trim"        // fstrim every read-write disk now
+	OpCacheClean = "cache-clean" // empty cache-disk subdirectories (Subdirs; all if empty), then trim
+	OpGrowFS     = "growfs"      // grow the ext4 on disk Name to its (resized) device
 )
+
+// TrimResult: one filesystem trimmed.
+type TrimResult struct {
+	Name  string  `json:"name"`
+	Bytes uint64  `json:"bytes"`
+	Ms    float64 `json:"ms"`
+	Error string  `json:"error,omitempty"`
+}
+
+// DiskUsage: guest view of one read-write filesystem.
+type DiskUsage struct {
+	Name  string `json:"name"`
+	Path  string `json:"path,omitempty"`
+	Size  uint64 `json:"size"`
+	Used  uint64 `json:"used"`
+	Avail uint64 `json:"avail"`
+}
 
 type Request struct {
 	Op     string   `json:"op"`
@@ -63,6 +84,8 @@ type Request struct {
 	NoReplay bool `json:"no_replay,omitempty"`
 	// UnixNanos for settime.
 	UnixNanos int64 `json:"unix_nanos,omitempty"`
+	// Subdirs for cache-clean.
+	Subdirs []string `json:"subdirs,omitempty"`
 }
 
 type Info struct {
@@ -78,11 +101,14 @@ type Info struct {
 }
 
 type Response struct {
-	OK       bool   `json:"ok"`
-	Error    string `json:"error,omitempty"`
-	ID       string `json:"id,omitempty"`
-	Sessions []Info `json:"sessions,omitempty"`
-	Ports    []Port `json:"ports,omitempty"`
+	OK       bool         `json:"ok"`
+	Error    string       `json:"error,omitempty"`
+	ID       string       `json:"id,omitempty"`
+	Sessions []Info       `json:"sessions,omitempty"`
+	Ports    []Port       `json:"ports,omitempty"`
+	Trim     []TrimResult `json:"trim,omitempty"`
+	Disks    []DiskUsage  `json:"disks,omitempty"`
+	Bytes    uint64       `json:"bytes,omitempty"` // cache-clean: freed; growfs: new size
 }
 
 // Port is a TCP socket listening in the guest.

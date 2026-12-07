@@ -52,6 +52,7 @@ type commonFlags struct {
 	image       string
 	cpus        int
 	mem         string
+	dockerDisk  string
 	runnerImage string
 }
 
@@ -61,6 +62,7 @@ func (c *commonFlags) register(fs *flag.FlagSet) {
 	fs.IntVar(&c.cpus, "cpus", 0, "vCPUs")
 	fs.StringVar(&c.mem, "mem", "", "memory (MiB, or 4G...)")
 	fs.StringVar(&c.runnerImage, "runner-image", dockerrt.DefaultImage, "runner image")
+	fs.StringVar(&c.dockerDisk, "docker-disk", "", "give the guest a docker disk of this size at /var/lib/docker (same as docker: true, disks.docker: SIZE)")
 }
 
 func (c *commonFlags) file() *config.File {
@@ -73,6 +75,11 @@ func (c *commonFlags) file() *config.File {
 	}
 	if c.mem != "" {
 		f.Memory = &c.mem
+	}
+	if c.dockerDisk != "" {
+		t := true
+		f.Docker = &t
+		f.Disks = &config.DiskFile{Docker: &c.dockerDisk}
 	}
 	return f
 }
@@ -250,6 +257,12 @@ func (e *vmEnv) start(ctx context.Context) error {
 	if err := os.MkdirAll(e.vmDir, 0o770); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(e.cacheDir(), 0o770); err != nil {
+		return err
+	}
+	if err := checkHostSpace(e.vmDir, e.plannedDisks(), e.cfg.FloorMiB); err != nil {
+		return err
+	}
 	// setgid: files the runner creates here (audit log) get the user's group.
 	_ = syscall.Chmod(e.vmDir, 0o2770) // raw mode bits: os.Chmod drops setgid/sticky
 	_ = os.RemoveAll(e.runDir)         // stale sockets from a previous run
@@ -282,6 +295,9 @@ func (e *vmEnv) start(ctx context.Context) error {
 	}
 	var extraNets []string
 	if e.cfg.Registries.Enabled {
+		if err := registry.SaveRequest(e.vmDir, e.cfg.Registries); err != nil {
+			return err
+		}
 		if err := registry.Ensure(ctx, e.rt, e.store.DataDir, e.runnerImage, e.cfg.Registries); err != nil {
 			return fmt.Errorf("registry proxy: %w", err)
 		}
@@ -315,17 +331,20 @@ func (e *vmEnv) start(ctx context.Context) error {
 		Binds: []mount.Mount{
 			{Type: mount.TypeBind, Source: rf.Path, Target: rf.Path, ReadOnly: true},
 			{Type: mount.TypeBind, Source: e.vmDir, Target: e.vmDir},
+			{Type: mount.TypeBind, Source: e.cacheDir(), Target: e.cacheDir()},
 			{Type: mount.TypeBind, Source: e.ws, Target: e.ws},
 		},
 		Args: append([]string{"boot",
 			"--image-disk", rf.Path, "--upper-disk", filepath.Join(e.vmDir, "upper.ext4"),
 			"--upper-size-mib", strconv.FormatInt(e.cfg.UpperMiB, 10),
+			"--cache-disk", e.cacheDisk(), "--cache-size-mib", strconv.FormatInt(e.cfg.CacheMiB, 10),
+			"--space-floor-mib", strconv.FormatInt(e.cfg.FloorMiB, 10),
 			"--host-uid", strconv.Itoa(hostUID), "--host-gid", strconv.Itoa(hostGID),
 			"--workspace", e.ws, "--guest-uid", strconv.Itoa(int(gcfg.UID)), "--guest-gid", strconv.Itoa(int(gcfg.GID)),
 			"--cpus", strconv.Itoa(e.cfg.CPUs), "--mem", strconv.FormatInt(e.cfg.MemoryMiB, 10),
 			"--timeout", "30s",
 			"--guest-config", string(gcfgJSON),
-		}, netArgs...),
+		}, append(e.dockerArgs(), netArgs...)...),
 	})
 	if err != nil {
 		return err
@@ -514,3 +533,10 @@ func addWorkspaceGrant(vmDir string, r policy.Rule) error {
 // cooldownText: what the agent instructions say about the registry cooldown
 // (phase h makes it configurable).
 func cooldownText(cfg *config.Config) string { return cfg.Registries.CooldownText() }
+
+func (e *vmEnv) dockerArgs() []string {
+	if !e.cfg.Docker {
+		return nil
+	}
+	return []string{"--docker-disk", e.dockerDisk(), "--docker-size-mib", strconv.FormatInt(e.cfg.DockerMiB, 10)}
+}

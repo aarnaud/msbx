@@ -47,6 +47,14 @@ Package registries (phase h):
   cache ls                  registry cache contents per ecosystem
   cache purge [--ecosystem E] [--package PURL] [--older-than 30d] [--yes]
   cache reset [--yes]       wipe the registry cache and its database
+
+Disks (phase i):
+  disk ls                   every msbx disk: apparent and allocated size, path; host free space
+  cache-disk reset [--yes] [--stop]
+                            recreate this workspace's cache disk empty (VM stopped)
+  cache-disk clean [--subdir cargo-target|cargo-registry|npm|pip|go]... [--yes]
+                            empty cache subdirectories in the guest, then trim
+  cache-disk resize SIZE    grow the cache disk (online when the VM runs)
   config show               effective configuration and where each value comes from
   Common flags: --workspace DIR --image REF --cpus N --mem SIZE
 
@@ -101,6 +109,10 @@ func main() {
 		err = cmdInit(ctx, os.Args[2:])
 	case "cache":
 		err = cmdCache(ctx, os.Args[2:])
+	case "disk":
+		err = cmdDisk(ctx, os.Args[2:])
+	case "cache-disk":
+		err = cmdCacheDisk(ctx, os.Args[2:])
 	case "__hostd":
 		err = runHostd(os.Args[2:])
 	case "build-kernel":

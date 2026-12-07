@@ -164,6 +164,24 @@ func (a *agent) handle(f *os.File) {
 			return
 		}
 		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true})
+	case session.OpDisks:
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Disks: diskUsage()})
+	case session.OpTrim:
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Trim: trimAll()})
+	case session.OpCacheClean:
+		n, err := cacheClean(req.Subdirs)
+		if err != nil {
+			_ = conn.WriteJSON(session.FrameCtrl, session.Response{Error: err.Error()})
+			return
+		}
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Bytes: n, Disks: diskUsage()})
+	case session.OpGrowFS:
+		n, err := growFS(req.Name)
+		if err != nil {
+			_ = conn.WriteJSON(session.FrameCtrl, session.Response{Error: err.Error()})
+			return
+		}
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Bytes: n})
 	case session.OpPoweroff:
 		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true})
 		f.Close()

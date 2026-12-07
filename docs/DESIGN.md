@@ -380,7 +380,8 @@ by hole punching: 0.36 s for 50 GiB, 6.7 MB allocated, all 400 groups
 `ITABLE_ZEROED`. No more errors in the guest. Phase (i) must root-cause it on
 an unmounted test disk before relying on discard and fstrim. Fallback options: the
 io_uring backend (needs a seccomp profile allowing io_uring) or disabling
-write-zeroes for the guest.
+write-zeroes for the guest. **Follow-up in phase (i): see §14**. It does not reproduce. The likely
+cause is host disk space.
 
 ## 9. Supervisor, sessions, `msbx` UX (phase d)
 
@@ -857,12 +858,14 @@ guest npm/pip/uv/go/cargo/apt ──► 10.233.0.1:8080 (netd "front", per VM)
 - **Cooldown:** `registries.cooldown` in config (default 3d, per
   ecosystem overrides). The proxy hides versions younger than the cooldown
   from metadata and refuses their downloads. **Caveat:** the proxy is shared, so the
-  cooldown (and cache size) is host-wide. A VM started with different
-  registry settings while other VMs are running does not recreate the proxy
-  (that would cut their downloads and change their cooldown under them):
-  `msbx` warns and keeps the running settings. They apply once no VM is
-  running, or after `msbx cache reset`. A crash-looping proxy is always
-  recreated.
+  cooldown (and cache size) is host-wide. It runs the **strictest**
+  combination of what the running VMs asked for (each VM records its
+  settings in `<vm dir>/registry.json`). Per ecosystem and per package it is the longest
+  effective cooldown, so a package override in one workspace cannot loosen
+  another's ecosystem cooldown. A start that tightens it recreates the proxy
+  with a notice, and running VMs' fronts answer 503 + Retry-After for that second.
+  A looser setting waits until no running VM asks for the stricter one.
+  A crash-looping proxy is always recreated.
 
 ### Cache commands
 - `msbx cache ls` reads the proxy's SQLite database read-only
@@ -903,3 +906,87 @@ guest npm/pip/uv/go/cargo/apt ──► 10.233.0.1:8080 (netd "front", per VM)
 - **Cargo needs a writable `CARGO_HOME`.** The init created `~/.cargo` as root to
   write the source replacement, and `cargo fetch` then failed. Directories the init
   creates there now belong to the user.
+
+## 14. Disks, trim, host free space (phase i)
+
+### Disks (sparse ext4 files, virtio-blk, CH `sparse: true`)
+| disk | host path | guest | lifetime |
+|---|---|---|---|
+| upper | `<data>/vms/<id>/upper.ext4` (50G) | overlay upper | deleted by `rm` |
+| cache | `<data>/cache/<id>/cache.ext4` (50G) | `/var/cache/msbx`, nodev,nosuid | kept by `rm`, deleted by `rm --purge` |
+| docker | `<data>/vms/<id>/docker.ext4` (100G) | `/var/lib/docker` | `docker: true` only, created lazily, deleted by `rm` |
+
+- The runner creates missing disks as the host-mapped uid (`mkfs`, eager
+  itable init by hole punching). The init finds them by virtio serial
+  (`msbx-cache`, `msbx-docker`) and mounts them `errors=remount-ro`.
+- **The cache disk has a fixed layout:** `cargo-target`, `cargo-registry`,
+  `npm`, `pip`, `go`, owned by the guest user. The init sets `CARGO_TARGET_DIR`,
+  `npm_config_cache`, `PIP_CACHE_DIR`, `UV_CACHE_DIR` (pip/uv), `GOCACHE`
+  (go/build), `GOMODCACHE` (go/mod), and `CARGO_HOME` (cargo-registry) unless
+  the image sets its own. rustup images keep their toolchains in their own
+  `CARGO_HOME`. Build output therefore never lands in the virtiofs workspace.
+- **A cache disk that does not mount fails the boot** with
+  `cache-disk-error: ... run msbx cache-disk reset`. It does not run silently without
+  the disk.
+- The Docker disk is mounted without nodev/nosuid, so image layers keep their usual
+  semantics inside the guest. The kernel already has what dockerd needs (cgroups,
+  namespaces, veth, bridge, overlayfs, nft plus xt compat for iptables-nft).
+
+### Trim
+- The init keeps a directory fd on each read-write filesystem. For the upper disk this
+  is taken before switch_root, after which it is unreachable by path.
+- It runs `FITRIM` every 10 minutes and at every poweroff, after sync. CH
+  serves DISCARD and WRITE_ZEROES by punching holes in the sparse file, so the
+  space goes back to the host.
+- `msbx cache-disk clean` empties the chosen subdirectories through the
+  session agent (vsock, host side only), then trims.
+
+### Commands
+- `msbx disk ls`: every msbx disk with apparent and allocated size, plus host
+  free space and the floor.
+- `msbx cache-disk reset [--yes] [--stop]`: refuses while the VM runs
+  unless given `--stop`. Never deletes a disk attached to a running VM. It recreates the
+  disk empty with the runner's mkfs (tool container, no network).
+- `msbx cache-disk clean [--subdir ...]... [--yes]`: runs on a running VM
+  (and starts it if needed). An unknown subdirectory is refused, so there is no path
+  traversal: the names are matched against the fixed list.
+- `msbx cache-disk resize SIZE`: grow only. **Online** when running: CH
+  `vm.resize-disk` grows the file and signals the new capacity; the init
+  then runs `EXT4_IOC_RESIZE_FS` (no resize2fs needed in the image). **Offline**:
+  truncate, `e2fsck -f`, `resize2fs` in a tool container.
+
+### Host free space
+- **Before every start:** refuse when the filesystem holding the disks has less
+  free space than `disks.host_free_floor` (default 10G). Warn when the disks
+  could grow past the free space. Because the files are sparse, what a disk can still take is
+  its apparent size minus what is already allocated (stricter than summing
+  apparent sizes: an existing 50G upper with 10M allocated can still take ~50G).
+- **While running:** the runner `statfs`es the disks' filesystem every 250 ms.
+  Under the floor it pauses the VM (`vm.pause`); it resumes at floor + 512 MiB, a
+  margin that avoids flapping. `msbx ls` shows `Paused (host disk: X free < floor Y)`, and
+  an attached terminal gets a notice when the VM pauses and when it resumes. A manual `resume` is
+  re-evaluated on the next tick.
+- Measured (`test/disks.sh`): floor 1134 MiB, a guest writing 400 MiB in 10
+  MiB chunks. The VM paused within one tick of crossing, and the write resumed when the
+  ballast was freed. It completed with no I/O errors and every filesystem still
+  read-write.
+
+### Findings
+- **WRITE_ZEROES (§8) does not reproduce.** I formatted a test disk with
+  `lazy_itable_init=1,nodiscard` (0 of 32 groups zeroed) and booted it. ext4lazyinit
+  zeroed all 32 groups through WRITE_ZEROES with no I/O errors, and the host
+  allocation did not grow (hole punching).
+  Both that failure and READ I/O errors seen once on a fresh upper disk happened
+  while the host filesystem was about 98% full. This host has 2.5 GB free on a shared
+  volume. A full host is the likely cause, but I did not confirm it: I did not fill
+  the shared disk to find out.
+  The free-space guard exists for exactly this. Eager itable init is kept
+  because it costs 0.4 s and nothing on the host.
+- **The guest kernel refuses to open a mounted block device for writing**
+  (`BLK_DEV_WRITE_MOUNTED` off), even as root: `EBUSY`. That is good. A guest process
+  cannot write under a mounted filesystem.
+- **Flags after a positional argument:** Go's flag package stops at the first
+  non-flag. `cache-disk resize 60G --image X` ignored `--image`, so the size
+  may now come anywhere.
+- **`msbx rm` needs the workspace.** When the workspace directory was deleted first, its
+  VM can only be removed by hand. Phase (k) teardown adds removal by ID.

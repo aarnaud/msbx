@@ -256,6 +256,9 @@ func cmdLs(ctx context.Context, args []string) error {
 			state = "running"
 			if r, err := control(filepath.Join(base, id), "status", time.Second); err == nil {
 				state = r.State
+				if r.Space != nil && r.Space.Paused {
+					state = fmt.Sprintf("Paused (host disk: %s free < floor %s)", human(int64(r.Space.Free)), human(int64(r.Space.Floor)))
+				}
 				if resp, err := client.New(filepath.Join(base, id, "session.sock")).Call(session.Request{Op: session.OpList}); err == nil {
 					n := 0
 					for _, s := range resp.Sessions {

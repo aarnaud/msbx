@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -30,7 +31,8 @@ type supervisor struct {
 	vsock   string
 	timings map[string]float64
 	stop    chan<- struct{}
-	acc     *accessCtl // nil without a guest network
+	acc     *accessCtl  // nil without a guest network
+	space   *spaceWatch // nil when the free-space guard is off
 
 	mu  sync.Mutex
 	lns []net.Listener
@@ -155,7 +157,7 @@ func (s *supervisor) control(c net.Conn) {
 				resp.Error = err.Error()
 				break
 			}
-			resp.OK, resp.State, resp.TimingsMs = true, info.State, s.timings
+			resp.OK, resp.State, resp.TimingsMs, resp.Space = true, info.State, s.timings, s.space.state()
 		case "stop":
 			select {
 			case s.stop <- struct{}{}:
@@ -173,7 +175,11 @@ func (s *supervisor) control(c net.Conn) {
 				resp.Error = err.Error()
 			} else {
 				resp.OK = true
+				s.space.userResumed()
 			}
+		case "resize-disk":
+			resp.Error = s.resizeDisk(ctx, req.Disk, req.SizeMiB)
+			resp.OK = resp.Error == ""
 		default:
 			resp.Error = "unknown op"
 		}
@@ -214,4 +220,34 @@ func isAccessOp(op string) bool {
 		return true
 	}
 	return false
+}
+
+// resizeDisk grows a disk online: CH resizes the file and signals the new
+// capacity, then the guest grows the ext4 (EXT4_IOC_RESIZE_FS). Grow only.
+func (s *supervisor) resizeDisk(ctx context.Context, disk string, sizeMiB int64) string {
+	switch disk {
+	case "cache", "docker", "upper":
+	default:
+		return "unknown disk " + strconv.Quote(disk)
+	}
+	if sizeMiB <= 0 {
+		return "size required"
+	}
+	if err := s.api.ResizeDisk(ctx, disk, sizeMiB<<20); err != nil {
+		return "vm.resize-disk: " + err.Error()
+	}
+	// The guest sees the capacity change asynchronously (config interrupt).
+	var last error
+	for i := 0; i < 50; i++ {
+		resp, err := guestOp(s.vsock, session.Request{Op: session.OpGrowFS, Name: disk}, 30*time.Second)
+		if err == nil && resp.Bytes >= uint64(sizeMiB)<<20-(64<<20) {
+			return ""
+		}
+		last = err
+		if err == nil {
+			last = fmt.Errorf("filesystem is %d MiB, device not grown yet", resp.Bytes>>20)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return "guest resize: " + last.Error()
 }

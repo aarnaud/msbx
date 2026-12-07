@@ -174,6 +174,7 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 	userFlag := fs.String("user", "", "uid[:gid] to run as in the guest (default: the host user's)")
 	wsFlag := fs.String("workspace", "", "directory shared read-write at the same path (default: git toplevel, else the current directory)")
 	noWS := fs.Bool("no-workspace", false, "share no directory")
+	dockerDisk := fs.String("docker-disk", "", "docker disk of this size at /var/lib/docker (deleted with the run)")
 	var image string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		image, args = args[0], args[1:]
@@ -318,13 +319,26 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 		{Type: mount.TypeBind, Source: rf.Path, Target: rf.Path, ReadOnly: true},
 		{Type: mount.TypeBind, Source: vmDir, Target: vmDir},
 	}
-	wsArgs := []string{}
+	planned := []plannedDisk{{"upper", upper, *upperMiB}}
+	wsArgs := []string{"--space-floor-mib", strconv.FormatInt(runCfg.FloorMiB, 10)}
+	if *dockerDisk != "" {
+		mib, err := config.ParseMiB(*dockerDisk)
+		if err != nil {
+			return 2, fmt.Errorf("--docker-disk: %w", err)
+		}
+		dd := filepath.Join(vmDir, "docker.ext4")
+		planned = append(planned, plannedDisk{"docker", dd, mib})
+		wsArgs = append(wsArgs, "--docker-disk", dd, "--docker-size-mib", strconv.FormatInt(mib, 10))
+	}
+	if err := checkHostSpace(vmDir, planned, runCfg.FloorMiB); err != nil {
+		return 1, err
+	}
 	if ws != "" {
 		// Same absolute path in the runner (and in the guest). Nothing else
 		// from the host user's files is mounted; never $HOME.
 		binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: ws, Target: ws})
-		wsArgs = []string{"--workspace", ws,
-			"--guest-uid", strconv.Itoa(int(gcfg.UID)), "--guest-gid", strconv.Itoa(int(gcfg.GID))}
+		wsArgs = append(wsArgs, "--workspace", ws,
+			"--guest-uid", strconv.Itoa(int(gcfg.UID)), "--guest-gid", strconv.Itoa(int(gcfg.GID)))
 	}
 	t0 := time.Now()
 	out, errOut, code, err := rt.Run(ctx, dockerrt.RunnerSpec{

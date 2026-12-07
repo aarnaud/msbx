@@ -2,7 +2,10 @@
 // runner and the guest init.
 package proto
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Guest CID assigned to every msbx VM. Each VM has its own VMM and its own
 // hybrid vsock Unix socket, so CIDs never collide across VMs.
@@ -25,8 +28,14 @@ const (
 // Disk serials (virtio-blk). The init finds its disks by serial, never by
 // probe order.
 const (
-	SerialImage = "msbx-image" // read-only ext4 built from the OCI image
-	SerialUpper = "msbx-upper" // overlay upper layer, ext4, read-write
+	SerialImage  = "msbx-image"  // read-only ext4 built from the OCI image
+	SerialUpper  = "msbx-upper"  // overlay upper layer, ext4, read-write
+	SerialCache  = "msbx-cache"  // build caches, persistent per workspace (/var/cache/msbx)
+	SerialDocker = "msbx-docker" // /var/lib/docker when docker: true
+
+	// CacheDiskError prefixes the boot error when the cache disk does not
+	// mount, so msbx can offer `msbx cache-disk reset`.
+	CacheDiskError = "cache-disk-error"
 )
 
 // Boot event names.
@@ -107,6 +116,17 @@ type ControlRequest struct {
 	Since    string `json:"since,omitempty"`
 	Name     string `json:"name,omitempty"`
 	All      bool   `json:"all,omitempty"`
+	// resize-disk: disk name (cache, docker, upper) and new size.
+	Disk    string `json:"disk,omitempty"`
+	SizeMiB int64  `json:"size_mib,omitempty"`
+}
+
+// SpaceState: the host free-space guard of one VM.
+type SpaceState struct {
+	Free   uint64    `json:"free"`
+	Floor  uint64    `json:"floor"`
+	Paused bool      `json:"paused"` // paused by the guard
+	Since  time.Time `json:"since,omitempty"`
 }
 
 type ControlResponse struct {
@@ -115,4 +135,5 @@ type ControlResponse struct {
 	State     string             `json:"state,omitempty"` // CH vm.info state
 	TimingsMs map[string]float64 `json:"timings_ms,omitempty"`
 	Data      json.RawMessage    `json:"data,omitempty"` // op-specific payload
+	Space     *SpaceState        `json:"space,omitempty"`
 }

@@ -37,6 +37,9 @@ type DiskFile struct {
 	Upper  *string `yaml:"upper"`
 	Docker *string `yaml:"docker"`
 	Cache  *string `yaml:"cache"`
+	// HostFreeFloor: refuse to start, and pause a running VM, when the
+	// filesystem holding the disks has less free space than this.
+	HostFreeFloor *string `yaml:"host_free_floor"`
 }
 
 // Config is the effective configuration.
@@ -51,6 +54,7 @@ type Config struct {
 	UpperMiB    int64
 	DockerMiB   int64
 	CacheMiB    int64
+	FloorMiB    int64 // disks.host_free_floor
 	Preset      string
 	Allow       []string // accumulated: user config, then workspace, then flags
 	DNSRefusal  string
@@ -91,7 +95,7 @@ func Defaults(h Host) *Config {
 	}
 	c := &Config{
 		Runtime: "container", CPUs: cpus, MemoryMiB: mem, Image: "msbx-base",
-		UpperMiB: 50 << 10, DockerMiB: 100 << 10, CacheMiB: 50 << 10,
+		UpperMiB: 50 << 10, DockerMiB: 100 << 10, CacheMiB: 50 << 10, FloorMiB: 10 << 10,
 		Preset: "balanced", DNSRefusal: "refused", Registries: defaultRegistries(),
 		Sources: map[string]string{},
 	}
@@ -102,7 +106,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -223,7 +227,7 @@ func (c *Config) apply(f *File, src string) error {
 			v   *string
 			dst *int64
 			key string
-		}{{d.Upper, &c.UpperMiB, "disks.upper"}, {d.Docker, &c.DockerMiB, "disks.docker"}, {d.Cache, &c.CacheMiB, "disks.cache"}} {
+		}{{d.Upper, &c.UpperMiB, "disks.upper"}, {d.Docker, &c.DockerMiB, "disks.docker"}, {d.Cache, &c.CacheMiB, "disks.cache"}, {d.HostFreeFloor, &c.FloorMiB, "disks.host_free_floor"}} {
 			if x.v == nil {
 				continue
 			}
@@ -263,6 +267,8 @@ func (c *Config) Value(key string) string {
 		return FormatMiB(c.DockerMiB)
 	case "disks.cache":
 		return FormatMiB(c.CacheMiB)
+	case "disks.host_free_floor":
+		return FormatMiB(c.FloorMiB)
 	case "policy.preset":
 		return c.Preset
 	case "policy.allow":

@@ -147,6 +147,12 @@ func proxyEcosystemKeys(in map[string]string) map[string]string {
 // Ensure starts the shared registry if needed, or recreates it when its
 // configuration or image changed and no VM is using it.
 func Ensure(ctx context.Context, rt *dockerrt.Runtime, dataDir, image string, r config.Registries) error {
+	ids, err := runningVMIDs(ctx, rt)
+	if err != nil {
+		return err
+	}
+	others := requestsOf(dataDir, ids)
+	r = Merge(append([]config.Registries{r}, others...)...)
 	cfg, err := RenderConfig(r)
 	if err != nil {
 		return err
@@ -175,16 +181,11 @@ func Ensure(ctx context.Context, rt *dockerrt.Runtime, dataDir, image string, r 
 			return nil
 		case same && !st.Running:
 			return rt.StartContainer(ctx, st.ID)
-		case !same && st.Running && !st.Restarting:
-			// The proxy is shared: recreating it under running VMs would
-			// cut their installs and flip their cooldown. Keep the running
-			// one until no VM uses it.
-			if n, err := runningVMs(ctx, rt); err != nil {
-				return err
-			} else if n > 0 {
-				fmt.Fprintf(os.Stderr, "msbx: warning: the shared registry proxy runs with different settings (cooldown, cache size); %d running VM(s) use it, keeping it. The new settings apply once they stop (or after `msbx cache reset`).\n", n)
-				return nil
-			}
+		case !same && st.Running && !st.Restarting && len(ids) > 0:
+			// Only ever stricter than what the running VMs asked for (they
+			// are part of the merge). Their fronts answer 503 + Retry-After
+			// for the second the proxy takes to restart.
+			fmt.Fprintf(os.Stderr, "msbx: applying registry settings to the shared proxy (cooldown now %s for every VM); running VMs may see a brief retry\n", r.CooldownText())
 		}
 		if err := rt.Remove(ctx, st.ID); err != nil {
 			return err
@@ -225,20 +226,18 @@ func Ensure(ctx context.Context, rt *dockerrt.Runtime, dataDir, image string, r 
 	})
 }
 
-func runningVMs(ctx context.Context, rt *dockerrt.Runtime) (int, error) {
-	n := 0
-	for _, role := range []string{"vm", "run"} {
-		l, err := rt.List(ctx, "msbx.role", role)
-		if err != nil {
-			return 0, err
-		}
-		for _, c := range l {
-			if c.Running {
-				n++
-			}
+func runningVMIDs(ctx context.Context, rt *dockerrt.Runtime) ([]string, error) {
+	l, err := rt.List(ctx, "msbx.role", "vm")
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, c := range l {
+		if c.Running && c.Labels["msbx.id"] != "" {
+			ids = append(ids, c.Labels["msbx.id"])
 		}
 	}
-	return n, nil
+	return ids, nil
 }
 
 // PrepareVolume gives the cache volume's root to the proxy uid. Docker only

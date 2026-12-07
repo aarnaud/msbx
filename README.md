@@ -4,11 +4,12 @@ Run an OCI/Docker image inside a disposable microVM (Cloud Hypervisor on KVM)
 to sandbox autonomous coding agents. The VM stack ships as one container image,
 `msbx-runner`; the `msbx` CLI starts one runner container per VM.
 
-> **Status: phases (a)–(h)**: boot and timings, image root disks with an
+> **Status: phases (a)–(i)**: boot and timings, image root disks with an
 > overlay, the workspace over virtiofs with uid mapping, persistent sessions,
 > port forwarding, a deny-by-default guest network with policy presets and
-> approvals, and a package-registry proxy with a release-age cooldown.
-> Disks management, suspend/resume and host mode come next. See `docs/DESIGN.md`.
+> approvals, a package-registry proxy with a release-age cooldown, and
+> persistent cache / docker disks with trim and a host free-space guard.
+> Suspend/resume and host mode come next. See `docs/DESIGN.md`.
 
 ## Requirements
 - Linux x86_64 with KVM (`/dev/kvm`), your user in the `kvm` group.
@@ -53,7 +54,12 @@ holds the `locked`, `balanced` and `open` presets).
 npm, pip/uv, Go, cargo and Debian APT go through a shared caching proxy that hides
 versions younger than the cooldown (`registries.cooldown` in `.msbx.yaml`,
 default 3 days, 7 for npm). Direct access to the public registries is blocked.
-`msbx cache ls|purge|reset` manages that cache. `msbx help` lists every command.
+`msbx cache ls|purge|reset` manages that cache.
+Build caches (cargo target, npm, pip, go) go to a per-workspace cache disk at
+`/var/cache/msbx` that survives `msbx rm` (`msbx cache-disk reset|clean|resize`,
+`msbx disk ls`); `docker: true` adds a disk for `/var/lib/docker`. Disks are
+sparse and trimmed; the VM pauses if the host's free space drops below
+`disks.host_free_floor` (default 10G). `msbx help` lists every command.
 
 Tests (need KVM and Docker): `test/*.sh`, `test/session.py`.
 

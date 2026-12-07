@@ -73,6 +73,13 @@ func buildEnv(cfg *proto.GuestConfig) []string {
 			set(k, v)
 		}
 	}
+	if cacheReady {
+		_, imageCargoHome := m["CARGO_HOME"]
+		for _, kv := range cacheEnv(imageCargoHome) {
+			k, v, _ := strings.Cut(kv, "=")
+			set(k, v)
+		}
+	}
 	if cfg.Registry != "" {
 		for _, kv := range regguest.Env(cfg.Registry) {
 			k, v, _ := strings.Cut(kv, "=")

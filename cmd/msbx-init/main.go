@@ -81,6 +81,10 @@ func main() {
 	if err := mountWorkspace(cfg); err != nil {
 		fatal(host, "workspace: %v", err)
 	}
+	if err := mountDisks(cfg.UID, cfg.GID); err != nil {
+		fatal(host, "%v", err)
+	}
+	go trimLoop()
 	env := buildEnv(cfg)
 	if err := writeAgentsMD(cfg, envGet(env, "HOME")); err != nil {
 		logf("AGENTS.md: %v", err)
@@ -234,6 +238,9 @@ func waitNoProcesses(d time.Duration) bool {
 func poweroff() {
 	logf("syncing filesystems")
 	unix.Sync()
+	for _, r := range trimAll() {
+		logf("fstrim %s: %d bytes in %.0f ms %s", r.Name, r.Bytes, r.Ms, r.Error)
+	}
 	logf("power off")
 	_ = unix.Reboot(unix.LINUX_REBOOT_CMD_POWER_OFF)
 	// Reboot only returns on failure; PID 1 must never exit.

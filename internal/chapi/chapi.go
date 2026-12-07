@@ -86,6 +86,12 @@ func (c *Client) Pause(ctx context.Context) error {
 func (c *Client) Resume(ctx context.Context) error {
 	return c.do(ctx, http.MethodPut, "vm.resume", nil, nil)
 }
+
+// ResizeDisk grows (or shrinks) a disk by its id; CH resizes the file and
+// signals the capacity change to the guest.
+func (c *Client) ResizeDisk(ctx context.Context, id string, bytes int64) error {
+	return c.do(ctx, http.MethodPut, "vm.resize-disk", map[string]any{"id": id, "desired_size": bytes}, nil)
+}
 func (c *Client) Shutdown(ctx context.Context) error {
 	return c.do(ctx, http.MethodPut, "vm.shutdown", nil, nil)
 }

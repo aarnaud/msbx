@@ -262,7 +262,27 @@ func (e *vmEnv) watchPorts(out io.Writer, stop <-chan struct{}) {
 	seen := map[int]bool{}
 	seenReq := map[string]bool{}
 	first := true
+	spacePaused := false
 	for {
+		// Free-space guard: the VM is paused (and cannot answer the port
+		// query) until the host has room again.
+		if r, err := control(e.runDir, "status", 2*time.Second); err == nil && r.Space != nil {
+			if r.Space.Paused && !spacePaused {
+				fmt.Fprintf(out, "\r\n\x1b[1m[msbx] the VM is paused: only %s free on the host disk, below the floor (%s). It resumes by itself once %s are free; see `msbx disk ls`.\x1b[0m\r\n",
+					human(int64(r.Space.Free)), human(int64(r.Space.Floor)), human(int64(r.Space.Floor)+512<<20))
+			} else if !r.Space.Paused && spacePaused {
+				fmt.Fprintf(out, "\r\n\x1b[2m[msbx] host disk space is back (%s free): VM resumed\x1b[0m\r\n", human(int64(r.Space.Free)))
+			}
+			spacePaused = r.Space.Paused
+			if spacePaused {
+				select {
+				case <-stop:
+					return
+				case <-time.After(2 * time.Second):
+				}
+				continue
+			}
+		}
 		// New agent access requests: a notice, never a prompt (the user
 		// decides with msbx requests / approve / deny, in another terminal).
 		var reqs []access.Request

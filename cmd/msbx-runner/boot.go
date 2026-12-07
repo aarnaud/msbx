@@ -40,6 +40,11 @@ type bootOptions struct {
 	hostUID     int
 	hostGID     int
 	upperMiB    int64
+	cacheDisk   string
+	cacheMiB    int64
+	dockerDisk  string
+	dockerMiB   int64
+	floorMiB    int64
 	workspace   string
 	wsReadOnly  bool
 	network     bool
@@ -83,6 +88,11 @@ func boot(args []string) (rep bootReport) {
 	fs.IntVar(&o.hostUID, "host-uid", -1, "container uid mapped to the host user (owns created disk files)")
 	fs.IntVar(&o.hostGID, "host-gid", -1, "container gid mapped to the host user's group; given to the VMM to open the disk files")
 	fs.Int64Var(&o.upperMiB, "upper-size-mib", 50<<10, "size of the upper disk when it has to be created")
+	fs.StringVar(&o.cacheDisk, "cache-disk", "", "persistent cache disk (created if missing), mounted at /var/cache/msbx")
+	fs.Int64Var(&o.cacheMiB, "cache-size-mib", 50<<10, "size of the cache disk when it has to be created")
+	fs.StringVar(&o.dockerDisk, "docker-disk", "", "docker disk (created if missing), mounted at /var/lib/docker")
+	fs.Int64Var(&o.dockerMiB, "docker-size-mib", 100<<10, "size of the docker disk when it has to be created")
+	fs.Int64Var(&o.floorMiB, "space-floor-mib", 0, "pause the VM while the disks' filesystem has less free space (0: off)")
 	fs.StringVar(&o.workspace, "workspace", "", "workspace dir to share over virtiofs (same path in the container and the guest)")
 	fs.BoolVar(&o.wsReadOnly, "workspace-ro", false, "share the workspace read-only")
 	fs.BoolVar(&o.network, "network", false, "give the guest the filtered network (tap + nftables + netd); needs NET_ADMIN and /dev/net/tun")
@@ -127,6 +137,20 @@ func boot(args []string) (rep bootReport) {
 				return fail(fmt.Errorf("upper disk: %w", err))
 			}
 			mark("upper_disk_created")
+		}
+		for _, d := range []struct {
+			path, label string
+			mib         int64
+		}{{o.cacheDisk, "msbx-cache", o.cacheMiB}, {o.dockerDisk, "msbx-docker", o.dockerMiB}} {
+			if d.path == "" {
+				continue
+			}
+			if _, err := os.Stat(d.path); errors.Is(err, os.ErrNotExist) {
+				if err := createDisk(d.path, d.mib, d.label, o.hostUID, o.hostGID); err != nil {
+					return fail(fmt.Errorf("%s disk: %w", d.label, err))
+				}
+				mark(d.label + "_created")
+			}
 		}
 	}
 
@@ -323,6 +347,12 @@ func boot(args []string) (rep bootReport) {
 			chapi.DiskConfig{Path: o.imageDisk, Readonly: true, ImageType: "Raw", ID: "image", Serial: proto.SerialImage, Sparse: chapi.Bool(false)},
 			chapi.DiskConfig{Path: o.upperDisk, ImageType: "Raw", ID: "upper", Serial: proto.SerialUpper, Sparse: chapi.Bool(true)},
 		)
+		if o.cacheDisk != "" {
+			disks = append(disks, chapi.DiskConfig{Path: o.cacheDisk, ImageType: "Raw", ID: "cache", Serial: proto.SerialCache, Sparse: chapi.Bool(true)})
+		}
+		if o.dockerDisk != "" {
+			disks = append(disks, chapi.DiskConfig{Path: o.dockerDisk, ImageType: "Raw", ID: "docker", Serial: proto.SerialDocker, Sparse: chapi.Bool(true)})
+		}
 	}
 	var fsCfg []chapi.FsConfig
 	if vfsSock != "" {
@@ -347,6 +377,14 @@ func boot(args []string) (rep bootReport) {
 		return fail(ctxErr(err))
 	}
 	mark("vm_boot_returned")
+	var space *spaceWatch
+	if runMode {
+		if space = newSpaceWatch(api, filepath.Dir(o.upperDisk), o.floorMiB); space != nil {
+			swCtx, swCancel := context.WithCancel(context.Background())
+			defer swCancel()
+			go space.run(swCtx)
+		}
+	}
 
 	// Until the init reports: bounded by --timeout. After that: run until the
 	// VMM exits or we are signalled (the workload may run for hours).
@@ -393,7 +431,7 @@ func boot(args []string) (rep bootReport) {
 			}
 		}
 		cancelReady()
-		sup = &supervisor{api: api, runDir: o.runDir, vsock: bridgeSock, timings: rep.TimingsMs, stop: stopReq}
+		sup = &supervisor{api: api, runDir: o.runDir, vsock: bridgeSock, timings: rep.TimingsMs, stop: stopReq, space: space}
 		if o.network {
 			acc, err := newAccessCtl(o.policyJSON, o.auditPath)
 			if err != nil {

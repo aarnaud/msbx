@@ -69,6 +69,7 @@ func assembleRoot() error {
 	if err := unix.Mount(upper, upperMnt, "ext4", unix.MS_NODEV|unix.MS_NOSUID, ""); err != nil {
 		return fmt.Errorf("mount upper disk %s: %w", upper, err)
 	}
+	addTrimTarget("upper", upperMnt) // fd survives switch_root
 	for _, d := range []string{upperMnt + "/upper", upperMnt + "/work"} {
 		if err := os.Mkdir(d, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
