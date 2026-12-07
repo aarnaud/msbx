@@ -24,6 +24,7 @@ import (
 	"msbx/internal/dockerrt"
 	"msbx/internal/imgstore"
 	"msbx/internal/lockfile"
+	"msbx/internal/policy"
 	"msbx/internal/proto"
 	"msbx/internal/workspace"
 )
@@ -158,6 +159,16 @@ func (e *vmEnv) ensure(ctx context.Context) (started bool, err error) {
 	st, err := e.rt.Inspect(ctx, containerName(e.id))
 	switch {
 	case err == nil && st.Running:
+		// An explicitly requested image must be the one the VM runs.
+		if e.cfg.Sources["image"] == config.SourceFlag {
+			img, err := e.resolveImage(ctx)
+			if err != nil {
+				return false, err
+			}
+			if running := st.Labels["msbx.image"]; running != img.ID {
+				return false, fmt.Errorf("the VM of %s is running another image (%.19s); run `msbx stop` first to switch to %s", e.ws, running, e.cfg.Image)
+			}
+		}
 		if _, err := control(e.runDir, "status", 2*time.Second); err == nil {
 			return false, nil
 		}
@@ -250,16 +261,21 @@ func (e *vmEnv) start(ctx context.Context) error {
 	}
 	gcfgJSON, _ := json.Marshal(gcfg)
 	hostUID, hostGID := hostIDs(e.info)
+	netArgs, err := e.networkArgs(ctx)
+	if err != nil {
+		return err
+	}
 	_, err = e.rt.StartDetached(ctx, dockerrt.RunnerSpec{
-		Name:     containerName(e.id),
-		Image:    e.runnerImage,
-		RunDir:   e.runDir,
-		CapAdd:   []string{"SETUID", "SETGID"},
-		GroupAdd: []string{strconv.Itoa(hostGID)},
-		CPUs:     float64(e.cfg.CPUs),
-		MemBytes: (e.cfg.MemoryMiB + 256) << 20,
-		Pids:     256,
-		Network:  "none",
+		Name:         containerName(e.id),
+		Image:        e.runnerImage,
+		RunDir:       e.runDir,
+		CapAdd:       []string{"SETUID", "SETGID"},
+		GroupAdd:     []string{strconv.Itoa(hostGID)},
+		CPUs:         float64(e.cfg.CPUs),
+		MemBytes:     (e.cfg.MemoryMiB + 256) << 20,
+		Pids:         256,
+		Network:      dockerrt.EgressNetwork,
+		GuestNetwork: true,
 		Labels: map[string]string{
 			"msbx.role": "vm", "msbx.id": e.id, "msbx.workspace": e.ws, "msbx.image": img.ID,
 		},
@@ -268,7 +284,7 @@ func (e *vmEnv) start(ctx context.Context) error {
 			{Type: mount.TypeBind, Source: e.vmDir, Target: e.vmDir},
 			{Type: mount.TypeBind, Source: e.ws, Target: e.ws},
 		},
-		Args: []string{"boot",
+		Args: append([]string{"boot",
 			"--image-disk", rf.Path, "--upper-disk", filepath.Join(e.vmDir, "upper.ext4"),
 			"--upper-size-mib", strconv.FormatInt(e.cfg.UpperMiB, 10),
 			"--host-uid", strconv.Itoa(hostUID), "--host-gid", strconv.Itoa(hostGID),
@@ -276,7 +292,7 @@ func (e *vmEnv) start(ctx context.Context) error {
 			"--cpus", strconv.Itoa(e.cfg.CPUs), "--mem", strconv.FormatInt(e.cfg.MemoryMiB, 10),
 			"--timeout", "30s",
 			"--guest-config", string(gcfgJSON),
-		},
+		}, netArgs...),
 	})
 	if err != nil {
 		return err
@@ -362,3 +378,45 @@ func sanitizeHost(s string) string {
 	}
 	return out
 }
+
+// networkArgs: the egress network exists, and the runner gets the effective
+// policy.
+func (e *vmEnv) networkArgs(ctx context.Context) ([]string, error) {
+	if err := e.rt.EnsureNetwork(ctx, dockerrt.EgressNetwork); err != nil {
+		return nil, fmt.Errorf("docker network %s: %w", dockerrt.EgressNetwork, err)
+	}
+	return runnerPolicyArgs(e.cfg)
+}
+
+func runnerPolicyArgs(cfg *config.Config) ([]string, error) {
+	rules, err := effectiveRules(cfg)
+	if err != nil {
+		return nil, err
+	}
+	b, _ := json.Marshal(rules)
+	args := []string{"--network", "--policy", string(b)}
+	if cfg.DNSRefusal == "nxdomain" {
+		args = append(args, "--nxdomain")
+	}
+	return args, nil
+}
+
+// effectiveRules: preset rules, then the allow rules of the configuration.
+func effectiveRules(cfg *config.Config) ([]policy.Rule, error) {
+	rules, err := presetRules(cfg.Preset)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range cfg.Allow {
+		r, err := policy.ParseRule(a)
+		if err != nil {
+			return nil, fmt.Errorf("policy.allow (%s): %w", cfg.Sources["policy.allow"], err)
+		}
+		r.Source = "config"
+		rules = append(rules, r)
+	}
+	return rules, nil
+}
+
+// presetRules: filled in by the presets (phase g).
+func presetRules(preset string) ([]policy.Rule, error) { return nil, nil }

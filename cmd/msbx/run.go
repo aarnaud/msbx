@@ -18,6 +18,7 @@ import (
 	"github.com/moby/moby/api/types/mount"
 
 	"msbx/internal/baseimage"
+	"msbx/internal/config"
 	"msbx/internal/dockerrt"
 	"msbx/internal/imgstore"
 	"msbx/internal/proto"
@@ -118,9 +119,50 @@ func cmdRootfs(ctx context.Context, args []string) error {
 	return nil
 }
 
-// cmdRun: `msbx run <image> [flags] [-- cmd...]`. Phase (b): a disposable VM
-// that runs one command; output comes from the guest console.
+// cmdRun: `msbx run IMAGE [flags] [-- cmd...]`: the explicit form of `msbx`.
+// Without cmd it attaches the workspace VM's main session (the image's
+// ENTRYPOINT/CMD, or a shell); with cmd it runs it in that VM like `exec`.
+// `--once` keeps the disposable one-shot VM (no session, console output),
+// used by the test scripts.
 func cmdRun(ctx context.Context, args []string) (int, error) {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--once" || a == "-once" {
+			return cmdRunOnce(ctx, removeArg(args, a))
+		}
+	}
+	var image string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		image, args = args[0], args[1:]
+	}
+	if image == "" {
+		return 2, errors.New("usage: msbx run IMAGE [--workspace DIR] [--cpus N] [--mem SIZE] [--shell] [-- cmd...]")
+	}
+	cf, fs := parseWS("run", args)
+	shell := fs.Bool("shell", false, "main session: a login shell instead of the image's ENTRYPOINT/CMD")
+	_ = fs.Parse(args)
+	cf.image = image
+	if fs.NArg() == 0 {
+		return attachMain(ctx, cf, *shell)
+	}
+	return execIn(ctx, cf, fs.Args(), false, false)
+}
+
+func removeArg(args []string, a string) []string {
+	out := make([]string, 0, len(args))
+	for _, x := range args {
+		if x != a {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// cmdRunOnce: a disposable VM that runs one command; output comes from the
+// guest console.
+func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	runnerImage := fs.String("runner-image", dockerrt.DefaultImage, "runner image")
 	cpus := fs.Int("cpus", 1, "vCPUs")
@@ -247,6 +289,18 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 
 	hostUID, hostGID := hostIDs(info)
 	upper := filepath.Join(vmDir, "upper.ext4")
+	cwdNow, _ := os.Getwd()
+	runCfg, err := config.Load(config.DetectHost(), firstNonEmpty(ws, cwdNow), nil)
+	if err != nil {
+		return 1, err
+	}
+	if err := rt.EnsureNetwork(ctx, dockerrt.EgressNetwork); err != nil {
+		return 1, err
+	}
+	netArgs, err := runnerPolicyArgs(runCfg)
+	if err != nil {
+		return 1, err
+	}
 	binds := []mount.Mount{
 		{Type: mount.TypeBind, Source: rf.Path, Target: rf.Path, ReadOnly: true},
 		{Type: mount.TypeBind, Source: vmDir, Target: vmDir},
@@ -261,24 +315,25 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 	}
 	t0 := time.Now()
 	out, errOut, code, err := rt.Run(ctx, dockerrt.RunnerSpec{
-		Name:     "msbx-run-" + id,
-		Image:    *runnerImage,
-		RunDir:   runDir,
-		CapAdd:   []string{"SETUID", "SETGID"},
-		GroupAdd: []string{strconv.Itoa(hostGID)},
-		CPUs:     float64(*cpus),
-		MemBytes: (*memMiB + 256) << 20,
-		Pids:     256,
-		Network:  "none",
-		Labels:   map[string]string{"msbx.role": "run"},
-		Binds:    binds,
+		Name:         "msbx-run-" + id,
+		Image:        *runnerImage,
+		RunDir:       runDir,
+		CapAdd:       []string{"SETUID", "SETGID"},
+		GroupAdd:     []string{strconv.Itoa(hostGID)},
+		CPUs:         float64(*cpus),
+		MemBytes:     (*memMiB + 256) << 20,
+		Pids:         256,
+		Network:      dockerrt.EgressNetwork,
+		GuestNetwork: true,
+		Labels:       map[string]string{"msbx.role": "run"},
+		Binds:        binds,
 		Args: append([]string{"boot",
 			"--image-disk", rf.Path, "--upper-disk", upper,
 			"--upper-size-mib", strconv.FormatInt(*upperMiB, 10),
 			"--host-uid", strconv.Itoa(hostUID), "--host-gid", strconv.Itoa(hostGID),
 			"--cpus", strconv.Itoa(*cpus), "--mem", strconv.FormatInt(*memMiB, 10),
 			"--guest-config", string(gcfgJSON),
-		}, wsArgs...),
+		}, append(wsArgs, netArgs...)...),
 	})
 	total := time.Since(t0)
 	printConsole(filepath.Join(runDir, "console.log"))

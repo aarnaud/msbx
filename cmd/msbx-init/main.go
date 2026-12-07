@@ -74,6 +74,9 @@ func main() {
 	if err := loopbackUp(); err != nil {
 		logf("loopback: %v", err)
 	}
+	if err := setupGuestNet(cmdline, cfg.Hostname); err != nil {
+		fatal(host, "network: %v", err)
+	}
 	if err := mountWorkspace(cfg); err != nil {
 		fatal(host, "workspace: %v", err)
 	}

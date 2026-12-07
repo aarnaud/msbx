@@ -28,6 +28,7 @@ type File struct {
 	Ports       []string     `yaml:"ports"`
 	AutoForward *AutoForward `yaml:"auto_forward"`
 	Disks       *DiskFile    `yaml:"disks"`
+	Policy      *PolicyFile  `yaml:"policy"`
 }
 
 type DiskFile struct {
@@ -48,6 +49,9 @@ type Config struct {
 	UpperMiB    int64
 	DockerMiB   int64
 	CacheMiB    int64
+	Preset      string
+	Allow       []string // accumulated: user config, then workspace, then flags
+	DNSRefusal  string
 
 	// Source of each key: "default", "flag", a file path.
 	Sources map[string]string
@@ -85,6 +89,7 @@ func Defaults(h Host) *Config {
 	c := &Config{
 		Runtime: "container", CPUs: cpus, MemoryMiB: mem, Image: "msbx-base",
 		UpperMiB: 50 << 10, DockerMiB: 100 << 10, CacheMiB: 50 << 10,
+		Preset: "balanced", DNSRefusal: "refused",
 		Sources: map[string]string{},
 	}
 	for _, k := range Keys {
@@ -94,7 +99,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "policy.preset", "policy.allow", "policy.dns_refusal"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -180,6 +185,31 @@ func (c *Config) apply(f *File, src string) error {
 		}
 		c.AutoForward, c.Sources["auto_forward"] = f.AutoForward.Ranges, src
 	}
+	if pf := f.Policy; pf != nil {
+		if pf.Preset != nil {
+			switch *pf.Preset {
+			case "locked", "balanced", "open":
+			default:
+				return fmt.Errorf("policy.preset (%s): %q is not locked, balanced or open", src, *pf.Preset)
+			}
+			c.Preset, c.Sources["policy.preset"] = *pf.Preset, src
+		}
+		if len(pf.Allow) > 0 {
+			// Allow rules add up across files (a workspace adds to the user's).
+			c.Allow = append(c.Allow, pf.Allow...)
+			if c.Sources["policy.allow"] == SourceDefault {
+				c.Sources["policy.allow"] = src
+			} else {
+				c.Sources["policy.allow"] += " + " + src
+			}
+		}
+		if pf.DNSRefusal != nil {
+			if *pf.DNSRefusal != "refused" && *pf.DNSRefusal != "nxdomain" {
+				return fmt.Errorf("policy.dns_refusal (%s): refused or nxdomain", src)
+			}
+			c.DNSRefusal, c.Sources["policy.dns_refusal"] = *pf.DNSRefusal, src
+		}
+	}
 	if d := f.Disks; d != nil {
 		for _, x := range []struct {
 			v   *string
@@ -225,6 +255,12 @@ func (c *Config) Value(key string) string {
 		return FormatMiB(c.DockerMiB)
 	case "disks.cache":
 		return FormatMiB(c.CacheMiB)
+	case "policy.preset":
+		return c.Preset
+	case "policy.allow":
+		return "[" + strings.Join(c.Allow, ", ") + "]"
+	case "policy.dns_refusal":
+		return c.DNSRefusal
 	}
 	return ""
 }
@@ -343,4 +379,11 @@ func ParseRange(s string) (int, int, error) {
 		return 0, 0, fmt.Errorf("invalid port range %q", s)
 	}
 	return l, h, nil
+}
+
+// PolicyFile is the `policy:` section.
+type PolicyFile struct {
+	Preset     *string  `yaml:"preset"`      // locked, balanced, open
+	Allow      []string `yaml:"allow"`       // extra rules: host, *.host, host:port, cidr:port
+	DNSRefusal *string  `yaml:"dns_refusal"` // refused (default) or nxdomain
 }

@@ -108,7 +108,7 @@ ARG APT_MIRROR=""
 RUN f=/etc/apt/sources.list.d/debian.sources; cp "$f" /tmp/debian.sources \
  && if [ -n "${APT_MIRROR}" ]; then sed -i "s#^URIs: http://deb.debian.org/debian\$#URIs: ${APT_MIRROR}#" "$f"; fi \
  && apt-get update && apt-get install -y --no-install-recommends \
-      libseccomp2 libcap-ng0 nftables e2fsprogs libarchive13t64 \
+      libseccomp2 libcap-ng0 nftables iproute2 e2fsprogs libarchive13t64 \
  && rm -rf /var/lib/apt/lists/* && mv /tmp/debian.sources "$f"
 RUN mkdir -p /run/msbx /run/msbx-vmm /run/msbx-vfs \
  # Distinct unprivileged users, one per component (docs/DESIGN.md, "Runner").

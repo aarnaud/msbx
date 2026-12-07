@@ -348,9 +348,18 @@ func (a *agent) open(req *session.Request) (*sess, error) {
 	cfg := a.cfg
 	env := buildEnv(cfg)
 	for _, kv := range req.Env {
-		if k, _, ok := strings.Cut(kv, "="); ok && k != "" {
-			env = append(env, kv)
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			continue
 		}
+		if k == "TERM" && !hasTerminfo(v) {
+			// The host terminal (e.g. xterm-ghostty, xterm-kitty) is often
+			// unknown to the guest image: curses programs would refuse to
+			// start. Fall back to a universally known entry.
+			logf("TERM=%s has no terminfo entry in the guest, using xterm-256color", v)
+			kv = "TERM=xterm-256color"
+		}
+		env = append(env, kv)
 	}
 	argv := req.Argv
 	if len(argv) == 0 {
@@ -648,4 +657,19 @@ func newID() string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// hasTerminfo reports whether the guest's terminfo database knows term.
+func hasTerminfo(term string) bool {
+	if term == "" || strings.ContainsAny(term, "/.") {
+		return false
+	}
+	for _, dir := range []string{"/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo", "/usr/lib/terminfo"} {
+		for _, sub := range []string{term[:1], fmt.Sprintf("%x", term[0])} {
+			if _, err := os.Stat(filepath.Join(dir, sub, term)); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }

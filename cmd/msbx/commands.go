@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -44,10 +45,19 @@ func termEnv() []string {
 	return env
 }
 
-// cmdDefault: `msbx` — create or reuse the workspace VM, attach the main shell.
+// cmdDefault: `msbx` — create or reuse the workspace VM, attach the main session.
 func cmdDefault(ctx context.Context, args []string) (int, error) {
 	cf, fs := parseWS("msbx", args)
+	shell := fs.Bool("shell", false, "run a login shell as the main session instead of the image's ENTRYPOINT/CMD")
 	_ = fs.Parse(args)
+	return attachMain(ctx, cf, *shell)
+}
+
+// attachMain attaches the workspace VM's main session, starting the VM and
+// the session as needed. The main session runs the image's ENTRYPOINT/CMD
+// (like `docker run -it`), or the user's login shell if the image has none
+// or shell is set.
+func attachMain(ctx context.Context, cf *commonFlags, shell bool) (int, error) {
 	e, err := newVMEnv(ctx, cf)
 	if err != nil {
 		return 1, err
@@ -62,14 +72,38 @@ func cmdDefault(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	req := session.Request{Op: session.OpOpen, Name: mainSession, TTY: true, Cwd: e.cwd, Env: termEnv()}
 	if s != nil {
-		req = session.Request{Op: session.OpAttach, ID: s.ID, TTY: true}
 		fmt.Fprintf(os.Stderr, "msbx: reattaching to %s (Ctrl-] d to detach)\r\n", e.ws)
-	} else {
-		fmt.Fprintf(os.Stderr, "msbx: %s (Ctrl-] d to detach)\r\n", e.ws)
+		return e.attach(cl, session.Request{Op: session.OpAttach, ID: s.ID, TTY: true})
 	}
-	return e.attach(cl, req)
+	var argv []string
+	if !shell {
+		argv = e.imageArgv(ctx)
+	}
+	what := "shell"
+	if len(argv) > 0 {
+		what = strings.Join(argv, " ")
+	}
+	fmt.Fprintf(os.Stderr, "msbx: %s: %s (Ctrl-] d to detach)\r\n", e.ws, what)
+	t0 := time.Now()
+	code, err := e.attach(cl, session.Request{Op: session.OpOpen, Name: mainSession, Argv: argv, TTY: true, Cwd: e.cwd, Env: termEnv()})
+	if err == nil && len(argv) > 0 && time.Since(t0) < 3*time.Second {
+		fmt.Fprintf(os.Stderr, "msbx: the image's command (%s) exited with code %d right away; `msbx shell` opens a shell in the VM\n", what, code)
+	}
+	return code, err
+}
+
+// imageArgv: ENTRYPOINT + CMD of the image the workspace VM runs.
+func (e *vmEnv) imageArgv(ctx context.Context) []string {
+	st, err := e.rt.Inspect(ctx, containerName(e.id))
+	if err != nil {
+		return nil
+	}
+	img, err := e.rt.InspectImage(ctx, st.Labels["msbx.image"])
+	if err != nil {
+		return nil
+	}
+	return append(append([]string{}, img.Entrypoint...), img.Cmd...)
 }
 
 // attach runs an interactive session with the new-port notices.
@@ -102,10 +136,13 @@ func cmdExec(ctx context.Context, args []string) (int, error) {
 	forceTTY := fs.Bool("t", false, "allocate a pty even if stdin is not a terminal")
 	noTTY := fs.Bool("T", false, "never allocate a pty")
 	_ = fs.Parse(args)
-	argv := fs.Args()
-	if len(argv) == 0 {
+	if fs.NArg() == 0 {
 		return 2, errors.New("usage: msbx exec [flags] -- cmd [args...]")
 	}
+	return execIn(ctx, cf, fs.Args(), *forceTTY, *noTTY)
+}
+
+func execIn(ctx context.Context, cf *commonFlags, argv []string, forceTTY, noTTY bool) (int, error) {
 	e, err := newVMEnv(ctx, cf)
 	if err != nil {
 		return 1, err
@@ -119,10 +156,10 @@ func cmdExec(ctx context.Context, args []string) (int, error) {
 		e.applyForwards()
 	}
 	tty := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
-	if *forceTTY {
+	if forceTTY {
 		tty = true
 	}
-	if *noTTY {
+	if noTTY {
 		tty = false
 	}
 	return interact(client.New(e.sessionSock()), session.Request{Op: session.OpOpen, Argv: argv, TTY: tty, Cwd: e.cwd, Env: termEnv()})

@@ -75,11 +75,16 @@ type RunnerSpec struct {
 	// GroupAdd: extra supplementary groups (the host user's group, so the
 	// runner can reach the 0770 VM directory).
 	GroupAdd []string
+	// GuestNetwork: the VM gets the filtered network (tap + nftables + netd)
+	// in this container's netns: NET_ADMIN for the setup (dropped before the
+	// guest boots), /dev/net/tun, IPv6 enabled in the netns so guest IPv6 can
+	// be rejected actively, and the egress network.
 	CapAdd   []string
 	CPUs     float64
 	MemBytes int64 // container memory limit (guest RAM + VMM overhead)
 	Pids     int64
-	Network  string // "none" until phase (f)
+	Network      string // docker network ("none" without GuestNetwork)
+	GuestNetwork bool
 	Labels   map[string]string
 }
 
@@ -103,21 +108,40 @@ func RunnerHostConfig(s RunnerSpec) (*container.HostConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("/dev/kvm: %w", err)
 	}
+	capAdd := s.CapAdd
+	devices := []container.DeviceMapping{
+		{PathOnHost: "/dev/kvm", PathInContainer: "/dev/kvm", CgroupPermissions: "rw"},
+	}
+	var sysctls map[string]string
+	tmpfs := map[string]string{
+		"/tmp": "rw,nosuid,nodev,noexec,size=16m,mode=1777",
+		// VMM API socket dir: created by the runner as root, reachable by
+		// the dropped runner (group 10004) only. See cmd/msbx-runner.
+		"/run/msbx-vmm": "rw,nosuid,nodev,noexec,size=1m,uid=0,gid=10004,mode=2750",
+		// vhost-user socket dir: created by the runner as root, reachable
+		// by the VMM (group 10001) only; virtiofsd gets the fd.
+		"/run/msbx-vfs": "rw,nosuid,nodev,noexec,size=1m,uid=0,gid=10001,mode=2750",
+	}
+	if s.GuestNetwork {
+		capAdd = append(append([]string{}, capAdd...), "NET_ADMIN")
+		devices = append(devices, container.DeviceMapping{PathOnHost: "/dev/net/tun", PathInContainer: "/dev/net/tun", CgroupPermissions: "rwm"})
+		sysctls = map[string]string{
+			"net.ipv4.ip_forward":                "0",
+			"net.ipv6.conf.all.disable_ipv6":     "0",
+			"net.ipv6.conf.default.disable_ipv6": "0",
+			"net.ipv6.conf.all.forwarding":       "0",
+		}
+		// netd's state: events log and control socket (proxy uid, group sup).
+		tmpfs["/run/msbx-net"] = "rw,nosuid,nodev,noexec,size=32m,uid=10003,gid=10004,mode=2750"
+	}
 	hc := &container.HostConfig{
 		NetworkMode:    container.NetworkMode(s.Network),
 		CapDrop:        []string{"ALL"},
-		CapAdd:         s.CapAdd,
+		CapAdd:         capAdd,
 		SecurityOpt:    []string{"no-new-privileges"},
 		ReadonlyRootfs: true,
-		Tmpfs: map[string]string{
-			"/tmp": "rw,nosuid,nodev,noexec,size=16m,mode=1777",
-			// VMM API socket dir: created by the runner as root, reachable by
-			// the dropped runner (group 10004) only. See cmd/msbx-runner.
-			"/run/msbx-vmm": "rw,nosuid,nodev,noexec,size=1m,uid=0,gid=10004,mode=2750",
-			// vhost-user socket dir: created by the runner as root, reachable
-			// by the VMM (group 10001) only; virtiofsd gets the fd.
-			"/run/msbx-vfs": "rw,nosuid,nodev,noexec,size=1m,uid=0,gid=10001,mode=2750",
-		},
+		Sysctls:        sysctls,
+		Tmpfs:          tmpfs,
 		GroupAdd: append([]string{strconv.Itoa(int(kvmGID))}, s.GroupAdd...),
 		Mounts: append([]mount.Mount{{
 			Type: mount.TypeBind, Source: s.RunDir, Target: "/run/msbx",
@@ -126,9 +150,7 @@ func RunnerHostConfig(s RunnerSpec) (*container.HostConfig, error) {
 			NanoCPUs:  int64(s.CPUs * 1e9),
 			Memory:    s.MemBytes,
 			PidsLimit: &pids,
-			Devices: []container.DeviceMapping{
-				{PathOnHost: "/dev/kvm", PathInContainer: "/dev/kvm", CgroupPermissions: "rw"},
-			},
+			Devices:   devices,
 		},
 	}
 	return hc, nil
@@ -398,4 +420,27 @@ func (r *Runtime) Logs(ctx context.Context, id string, n int) (string, error) {
 	var o bytes.Buffer
 	_, err = stdcopy.StdCopy(&o, &o, io.LimitReader(rc, 4<<20))
 	return o.String(), err
+}
+
+// EgressNetwork is the Docker network runners with a guest network join. ICC
+// is disabled: runners cannot reach each other.
+const EgressNetwork = "msbx-egress"
+
+func (r *Runtime) EnsureNetwork(ctx context.Context, name string) error {
+	if _, err := r.cli.NetworkInspect(ctx, name, client.NetworkInspectOptions{}); err == nil {
+		return nil
+	} else if !cerrdefs.IsNotFound(err) {
+		return err
+	}
+	_, err := r.cli.NetworkCreate(ctx, name, client.NetworkCreateOptions{
+		Driver: "bridge",
+		Options: map[string]string{
+			"com.docker.network.bridge.enable_icc": "false",
+		},
+		Labels: map[string]string{"msbx.role": "egress"},
+	})
+	if err != nil && cerrdefs.IsConflict(err) {
+		return nil // created concurrently
+	}
+	return err
 }

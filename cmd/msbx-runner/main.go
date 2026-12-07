@@ -59,6 +59,9 @@ func main() {
 	case "vsock-bridge":
 		vsockBridge(args)
 		return
+	case "netd":
+		netdMain(args)
+		return
 	default:
 		fmt.Fprintf(os.Stderr, "msbx-runner: unknown command %q\n", cmd)
 		os.Exit(2)

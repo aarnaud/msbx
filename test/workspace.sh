@@ -25,7 +25,7 @@ echo "from-host" > "$ws/host-file"
 cd "$ws/sub"
 
 # Failures are reported by the checks, never abort the script.
-run() { "$msbx" run "$image" "$@" 2>/dev/null || true; }
+run() { "$msbx" run --once "$image" "$@" 2>/dev/null || true; }
 
 # 1. Same absolute path, cwd follows the host's.
 out="$(run -- sh -c 'pwd; grep " '"$ws"' " /proc/mounts')"
@@ -59,8 +59,8 @@ if [ -n "$probe" ]; then
 fi
 
 # 6. Refuses to share \$HOME or /.
-check "refuses --workspace \$HOME" bash -c "! '$msbx' run '$image' --workspace '$HOME' -- true 2>/dev/null"
-check "refuses --workspace /" bash -c "! '$msbx' run '$image' --workspace / -- true 2>/dev/null"
+check "refuses --workspace \$HOME" bash -c "! '$msbx' run --once '$image' --workspace '$HOME' -- true 2>/dev/null"
+check "refuses --workspace /" bash -c "! '$msbx' run --once '$image' --workspace / -- true 2>/dev/null"
 
 # 7. Read throughput sanity (not a benchmark): 64 MiB file written on the host.
 dd if=/dev/zero of="$ws/blob" bs=1M count=64 status=none

@@ -1,6 +1,6 @@
 # msbx design
 
-Status: phases (a)–(e) — runner image, kernel, boot, image → rootfs → overlay, virtiofs workspace, supervisor + sessions, port forwarding. Sections
+Status: phases (a)–(f) — runner, kernel, boot, rootfs, workspace, sessions, forwarding, filtered guest network. Sections
 marked **(verified)** were checked against the pinned upstream release (help
 output and docs copied in `docs/verified/`) or by experiment; **(pending KVM)**
 means it needs a KVM-enabled host and has not been measured yet.
@@ -592,3 +592,125 @@ sets `IFF_UP` on `lo` (`SIOCSIFFLAGS`); the kernel assigns 127.0.0.1/8 and
 
 Not covered yet: a service in a Docker container inside the guest (needs
 docker-in-guest, phase i).
+
+## 11. Guest network (phase f)
+
+### Topology (one netns per VM: the runner container's)
+- Docker network `msbx-egress` (bridge, `enable_icc=false`: runners cannot
+  reach each other). The runner gets `NET_ADMIN` and `/dev/net/tun` **for
+  setup only**: both are gone once it drops to uid sup, before the VMM starts.
+  Namespaced sysctls: `ip_forward=0` (checked at startup, the boot aborts
+  otherwise), IPv6 enabled so it can be *rejected*.
+- Tap `msbx0`: `10.233.0.1/30` + `fd6d:7362:7800::1/64`, created persistent
+  and **owned by the VMM uid** (`ip tuntap add ... user 10001 vnet_hdr`),
+  and brought up. CH v55 attaches to an existing, up tap with only
+  `TUNSETIFF` + `TUNSETVNETHDRSZ`, both allowed for the owner, when no
+  ip/mask/MTU is configured (verified in `net_util/src/open_tap.rs`). The VMM
+  needs no capability.
+- Guest: `eth0` `10.233.0.2/30` + `fd6d:7362:7800::2/64`, default routes via
+  the tap, from `msbx.ip/gw/ip6/gw6/dns` on the kernel command line (plain
+  ioctls in the init, no iproute2 needed in the image). DAD is disabled:
+  tentative addresses made IPv6 connections time out for ~1 s after boot
+  instead of being rejected. `/etc/resolv.conf` points at the tap.
+  `/etc/hosts` is rewritten.
+- "No default route for the guest" is read as: nothing is ever forwarded
+  out of the netns. The guest does have a default route to the tap, which
+  the transparent proxy and the rejects need.
+
+### nftables (`table inet msbx`, loaded atomically; failure aborts the boot)
+- `nat_pre`: guest DNS (to the tap) → netd resolver; every other guest
+  IPv4 TCP → `REDIRECT` to the transparent proxy.
+- `guest_in` (filter, **prerouting**, after NAT, before routing): accept
+  established flows, the two redirected services and IPv6 ND. **Everything
+  else is rejected right there.** TCP gets a reset, UDP gets ICMP
+  port-unreachable, IPv6 gets icmpv6 admin-prohibited, anything else gets
+  icmpx admin-prohibited. With `ip_forward=0` a packet to a remote address
+  would otherwise be dropped by routing before any forward or input chain
+  sees it. `reject` in prerouting needs a recent host kernel (6.18 verified:
+  `nft_reject_validate` lists `NF_INET_PRE_ROUTING`); `doctor` checks it
+  (phase k).
+- `runner_out`: only uid **msbx-proxy** (netd) may open connections out of
+  the netns. The VMM, virtiofsd's uid, the bridge, the dropped runner and
+  root were all verified refused within ~100 ms. Exceptions: replies,
+  `lo`, the tap, kernel ND/MLD, and **uid 0 to port 53**. That last one is
+  Docker's embedded resolver (127.0.0.11) forwarding netd's own lookups from
+  inside this netns as a dockerd thread. Without it the runner could not
+  resolve anything. Nothing of msbx runs as root after the drop.
+- `no_forward`: policy drop.
+- Log statements go to NFLOG group 1 and are rate-limited; the rejects are
+  not.
+
+### netd (one process, uid msbx-proxy, no capabilities)
+- **Transparent proxy** (`10.233.0.1:15001`): `SO_ORIGINAL_DST`, then:
+  - *fast pre-check*: no address rule and no allowed name our resolver
+    handed out for this IP → reset at once, before reading anything (direct
+    IP connections and server-first protocols fail in ~2 ms);
+  - wait ≤ 500 ms for the client's first byte; silent client
+    (server-first) → decide on the address/name cache;
+  - TLS → SNI (ClientHello reassembled across records, ≤ 16 KiB); HTTP →
+    Host; else address/CIDR rules;
+  - name allowed → the destination IP must be one the name resolves to
+    (resolver cache or a fresh lookup by netd): no SNI/IP mismatch, no
+    domain fronting to another IP;
+  - private, loopback, link-local (incl. 169.254.169.254), CGNAT, ULA and
+    the runner's own networks are refused unless the rule has
+    `allow_private`;
+  - deny: TLS → fatal `access_denied` alert then RST (SO_LINGER 0); HTTP →
+    `403` + `X-Msbx-Blocked` + the msbx body, then an orderly close (a reset
+    right after the write could destroy the 403); other → RST;
+  - allowed: upstream dial (keepalive 30 s), relay with half-close and a
+    10 min idle timeout, so dead connections after a suspend are closed
+    cleanly.
+- **Resolver** (`10.233.0.1:53` → 5353, UDP and TCP): one question per query,
+  200 q/s (burst 400). It answers A for allowed names by resolving them
+  itself (no upstream records passed through) and records the answers for
+  the proxy. AAAA and other types get an empty NOERROR (no IPv6 egress). An
+  allowed name resolving only to forbidden addresses gets REFUSED (DNS
+  rebinding). Names outside the policy get REFUSED (or NXDOMAIN with
+  `policy.dns_refusal: nxdomain`) + EDE 15 "Blocked" with the reason, when
+  the client speaks EDNS.
+- **NFLOG reader**: the runner (root, NET_ADMIN) binds the group and passes
+  the socket as fd 3. netd decodes IPv4/IPv6 + L4 headers into deny events.
+- **Events**: JSON lines in `/run/msbx-net/events.jsonl` (tmpfs
+  proxy:sup 2750), every allow and deny. Denials are also kept in a
+  2000-entry ring and go to `docker logs` (≤ 20/s). Control socket
+  `netd.sock` (group sup): `denied`, `policy`, `set-policy` (phase g).
+- Readiness: netd closes a pipe the runner passed (fd 4) once all
+  listeners are open. The runner cannot look into netd's directory.
+
+### Bugs found by the acceptance test
+- HTTP Host sniffing waited for 128 bytes when the request head was 95: a
+  10 s stall. It now asks for one byte beyond what is buffered (regression
+  test with a connection kept open).
+- 403 destroyed by an immediate reset (fixed as above).
+- The private-range check on address rules ran after the 500 ms wait; it now
+  runs before.
+- Docker's embedded DNS blocked by the output policy (see above).
+- IPv6 DAD (see above).
+
+### Measured (`test/network.sh`, 27 checks, rootful Docker; time to failure in the guest)
+| Denied path | Result |
+|---|---|
+| IPv6 TCP, first operation after a cold boot | refused, 5 ms |
+| DNS for a name outside the policy | REFUSED, 2.7 ms |
+| TCP to an IP with no rule (443, and 22 server-first) | reset, 2.2–2.3 ms |
+| TLS to an allowed IP with SNI `evil.example` | `tls: access denied`, 9.6 ms |
+| HTTP with a forbidden Host | `403` + `X-Msbx-Blocked` |
+| UDP to 8.8.8.8:53 / 1.1.1.1:443 (QUIC) | ICMP port unreachable, 1.5–2.2 ms |
+| ICMP echo (guest root) | admin prohibited (code 13), 3.2 ms |
+| address rule on 10.0.0.0/8 without allow_private | reset, 3.7 ms |
+| Docker bridge gateway, runner address, other tap ports | reset, ~2 ms |
+| allowed HTTPS (github.com) | 200 |
+
+### Terminal type
+The session agent replaces a `TERM` the guest has no terminfo entry for
+(e.g. `xterm-ghostty`, `xterm-kitty`) with `xterm-256color`: curses programs
+refused to start ("Error opening terminal").
+
+### `msbx run IMAGE` (fixed)
+Was still the phase (b) one-shot (no terminal, console output, VM powered off
+afterwards: "nothing happens" with a shell CMD). It is now the explicit form
+of `msbx`: the workspace VM with that image, main session = the image's
+ENTRYPOINT/CMD (like `docker run -it`), or a shell with `--shell`; `-- cmd`
+runs a command. It refuses to silently reuse a VM running another image. The
+one-shot remains as `run --once` (tests).

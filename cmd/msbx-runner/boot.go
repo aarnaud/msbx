@@ -42,6 +42,9 @@ type bootOptions struct {
 	upperMiB    int64
 	workspace   string
 	wsReadOnly  bool
+	network     bool
+	policyJSON  string
+	nxdomain    bool
 	guestUID    int
 	guestGID    int
 	consoleLog  string
@@ -80,6 +83,9 @@ func boot(args []string) (rep bootReport) {
 	fs.Int64Var(&o.upperMiB, "upper-size-mib", 50<<10, "size of the upper disk when it has to be created")
 	fs.StringVar(&o.workspace, "workspace", "", "workspace dir to share over virtiofs (same path in the container and the guest)")
 	fs.BoolVar(&o.wsReadOnly, "workspace-ro", false, "share the workspace read-only")
+	fs.BoolVar(&o.network, "network", false, "give the guest the filtered network (tap + nftables + netd); needs NET_ADMIN and /dev/net/tun")
+	fs.StringVar(&o.policyJSON, "policy", "[]", "egress allow rules (JSON list of policy.Rule)")
+	fs.BoolVar(&o.nxdomain, "nxdomain", false, "DNS: NXDOMAIN instead of REFUSED for names outside the policy")
 	fs.IntVar(&o.guestUID, "guest-uid", -1, "uid of the guest user (for virtiofsd uid translation)")
 	fs.IntVar(&o.guestGID, "guest-gid", -1, "gid of the guest user (for virtiofsd gid translation)")
 	fs.StringVar(&o.consoleLog, "console-log", "", "guest console log (default <run-dir>/console.log)")
@@ -146,6 +152,32 @@ func boot(args []string) (rep bootReport) {
 	_ = os.Chmod(bootSock, 0o666)
 	events := make(chan proto.BootEvent, 16)
 	go serveBoot(bootLn, gcfgLine, events)
+
+	// Network first: the tap must exist before the VMM attaches to it, and
+	// netd must listen before the guest sends its first packet.
+	if o.network {
+		nflogFD, err := setupNetwork()
+		if err != nil {
+			return fail(fmt.Errorf("network: %w", err))
+		}
+		nd, ready, err := startNetd(o.policyJSON, o.nxdomain, nflogFD)
+		unix.Close(nflogFD)
+		if err != nil {
+			return fail(fmt.Errorf("netd: %w", err))
+		}
+		defer nd.stop()
+		select {
+		case <-ready:
+			select {
+			case <-nd.done:
+				return fail(fmt.Errorf("netd exited at startup: %s", nd.log.String()))
+			default:
+			}
+		case <-time.After(5 * time.Second):
+			return fail(errors.New("netd did not become ready within 5s"))
+		}
+		mark("network_ready")
+	}
 
 	// Workspace: virtiofsd as the host-mapped uid, on a socket bound here.
 	var vfsSock string
@@ -273,6 +305,9 @@ func boot(args []string) (rep bootReport) {
 	mark("api_ready")
 
 	cmdline := "console=hvc0 root=/dev/vda ro rootfstype=ext4 rootflags=noload init=/sbin/msbx-init quiet panic=-1 reboot=k"
+	if o.network {
+		cmdline += " " + guestNetCmdline()
+	}
 	if o.cmdline != "" {
 		cmdline += " " + o.cmdline
 	}
@@ -295,6 +330,7 @@ func boot(args []string) (rep bootReport) {
 		Payload: chapi.PayloadConfig{Kernel: o.kernel, Cmdline: cmdline},
 		Disks:   disks,
 		Fs:      fsCfg,
+		Net:     netCfg(o.network),
 		Vsock:   &chapi.VsockConfig{Cid: proto.GuestCID, Socket: vsockSock},
 		Serial:  &chapi.ConsoleConfig{Mode: "Off"},
 		Console: &chapi.ConsoleConfig{Mode: "File", File: o.consoleLog},
@@ -618,4 +654,13 @@ func chVerbosity() string {
 		return "-vv"
 	}
 	return "-v"
+}
+
+func netCfg(on bool) []chapi.NetConfig {
+	if !on {
+		return nil
+	}
+	// The tap exists, is up and belongs to the VMM uid; no ip/mask/mtu here,
+	// so CH attaches without any privileged ioctl.
+	return []chapi.NetConfig{{Tap: tapName, Mac: guestMAC, ID: "net0"}}
 }
