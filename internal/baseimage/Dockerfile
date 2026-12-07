@@ -133,21 +133,21 @@ RUN if [ -n "${WITH_DOCKER}" ]; then set -eu; \
       rm -rf /var/lib/apt/lists/*; \
     fi
 
-# k8s: kubectl, helm, kustomize (versions and checksums as in agents-sandbox).
+# k8s: kubectl, helm, kustomize (checksums from dl.k8s.io, get.helm.sh, GitHub).
 ARG WITH_K8S=""
-ARG KUBECTL_VERSION=v1.37.2
-ARG KUBECTL_SHA256=c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4
-ARG HELM_VERSION=v4.3.1
-ARG HELM_SHA256=0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b
+ARG KUBECTL_VERSION=v1.37.3
+ARG KUBECTL_SHA256=9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+ARG HELM_VERSION=v4.3.2
+ARG HELM_SHA256=d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
 ARG KUSTOMIZE_VERSION=v5.8.3
 ARG KUSTOMIZE_SHA256=cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61
 RUN if [ -n "${WITH_K8S}" ]; then set -eu; \
-      curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+      curl -fsSL --retry 3 --retry-all-errors -o /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
       echo "${KUBECTL_SHA256}  /usr/local/bin/kubectl" | sha256sum -c -; chmod +x /usr/local/bin/kubectl; \
-      curl -fsSL -o /tmp/helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"; \
+      curl -fsSL --retry 3 --retry-all-errors -o /tmp/helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"; \
       echo "${HELM_SHA256}  /tmp/helm.tgz" | sha256sum -c -; tar -C /tmp -xzf /tmp/helm.tgz linux-amd64/helm; \
       install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm; rm -rf /tmp/helm.tgz /tmp/linux-amd64; \
-      curl -fsSL -o /tmp/kustomize.tgz "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"; \
+      curl -fsSL --retry 3 --retry-all-errors -o /tmp/kustomize.tgz "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"; \
       echo "${KUSTOMIZE_SHA256}  /tmp/kustomize.tgz" | sha256sum -c -; tar -C /usr/local/bin -xzf /tmp/kustomize.tgz kustomize; rm /tmp/kustomize.tgz; \
     fi
 
