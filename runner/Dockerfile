@@ -1,0 +1,100 @@
+# syntax=docker/dockerfile:1
+#
+# msbx-runner: the whole VM stack for one microVM, one container per VM.
+# Build through `make runner` (or `msbx build-runner`), which passes the pins
+# from versions.env as build args. Every downloaded artifact is checked
+# against a pinned sha256 and the build fails on mismatch.
+#
+# Expects in the build context:
+#   build/vmlinux   (from `make kernel`)
+
+ARG DEBIAN_IMAGE
+ARG RUST_IMAGE
+ARG GOLANG_IMAGE
+
+# ---------------------------------------------------------------- virtiofsd
+FROM ${RUST_IMAGE} AS virtiofsd
+ARG VIRTIOFSD_VERSION
+ARG VIRTIOFSD_SRC_SHA256
+# Optional crates mirror for build networks without direct crates.io access
+# (e.g. a git-pkgs/proxy: http://host:8080/cargo/). Integrity does not depend
+# on it: `cargo build --locked` checks every crate against Cargo.lock.
+ARG CARGO_REGISTRY=""
+RUN if [ -n "${CARGO_REGISTRY}" ]; then \
+      printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "sparse+%s"\n' "${CARGO_REGISTRY}" \
+        > "${CARGO_HOME:-/usr/local/cargo}/config.toml"; \
+    fi
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      curl ca-certificates libcap-ng-dev libseccomp-dev pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN curl -fsSL -o src.tar.gz \
+      "https://gitlab.com/virtio-fs/virtiofsd/-/archive/${VIRTIOFSD_VERSION}/virtiofsd-${VIRTIOFSD_VERSION}.tar.gz" \
+ && echo "${VIRTIOFSD_SRC_SHA256}  src.tar.gz" | sha256sum -c - \
+ && tar --strip-components=1 -xzf src.tar.gz \
+ && cargo build --release --locked \
+ && install -m 0755 target/release/virtiofsd /virtiofsd
+
+# ---------------------------------------------------------------- downloads
+FROM ${DEBIAN_IMAGE} AS fetch
+ARG CH_VERSION
+ARG CH_SHA256
+ARG CH_REMOTE_SHA256
+ARG PKGS_PROXY_VERSION
+ARG PKGS_PROXY_SHA256
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /out
+RUN set -eu; \
+    b="https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/${CH_VERSION}"; \
+    curl -fsSL -o cloud-hypervisor "$b/cloud-hypervisor-static"; \
+    curl -fsSL -o ch-remote "$b/ch-remote-static"; \
+    echo "${CH_SHA256}  cloud-hypervisor" | sha256sum -c -; \
+    echo "${CH_REMOTE_SHA256}  ch-remote" | sha256sum -c -; \
+    curl -fsSL -o proxy.tgz "https://github.com/git-pkgs/proxy/releases/download/v${PKGS_PROXY_VERSION}/proxy_${PKGS_PROXY_VERSION}_linux_amd64.tar.gz"; \
+    echo "${PKGS_PROXY_SHA256}  proxy.tgz" | sha256sum -c -; \
+    tar -xzf proxy.tgz proxy; mv proxy pkgs-proxy; rm proxy.tgz; \
+    chmod 0755 cloud-hypervisor ch-remote pkgs-proxy
+
+# ---------------------------------------------------------------- msbx Go binaries
+FROM ${GOLANG_IMAGE} AS gobuild
+# Optional Go module proxy; module integrity is enforced by go.sum.
+ARG GOPROXY=""
+ENV GOPROXY=${GOPROXY:-https://proxy.golang.org,direct}
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+ENV CGO_ENABLED=0
+RUN go build -trimpath -ldflags='-s -w' -o /out/msbx-runner ./cmd/msbx-runner \
+ && go build -trimpath -ldflags='-s -w' -o /out/msbx-init ./cmd/msbx-init
+
+# ---------------------------------------------------------------- hello rootfs (phase a boot test)
+FROM ${DEBIAN_IMAGE} AS hello
+RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=gobuild /out/msbx-init /rootfs/sbin/msbx-init
+RUN mkdir -p /rootfs/proc /rootfs/sys /rootfs/dev /rootfs/tmp /rootfs/run \
+ && mkfs.ext4 -q -F -L msbx-hello -O ^has_journal -E root_owner=0:0 -d /rootfs /hello.ext4 16M
+
+# ---------------------------------------------------------------- final
+FROM ${DEBIAN_IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libseccomp2 libcap-ng0 nftables e2fsprogs \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /run/msbx /run/msbx-vmm \
+ # Distinct unprivileged users, one per component (docs/DESIGN.md, "Runner").
+ # virtiofsd has no user here on purpose: it runs as the uid mapped to the host user.
+ && groupadd -g 10001 msbx-vmm   && useradd -u 10001 -g 10001 -M -d /nonexistent -s /usr/sbin/nologin msbx-vmm \
+ && groupadd -g 10002 msbx-vfs   && useradd -u 10002 -g 10002 -M -d /nonexistent -s /usr/sbin/nologin msbx-vfs \
+ && groupadd -g 10003 msbx-proxy && useradd -u 10003 -g 10003 -M -d /nonexistent -s /usr/sbin/nologin msbx-proxy \
+ && groupadd -g 10004 msbx-sup   && useradd -u 10004 -g 10004 -M -d /nonexistent -s /usr/sbin/nologin msbx-sup
+COPY --from=fetch /out/ /opt/msbx/bin/
+COPY --from=virtiofsd /virtiofsd /opt/msbx/bin/virtiofsd
+COPY --from=gobuild /out/ /opt/msbx/bin/
+COPY --from=hello /hello.ext4 /opt/msbx/share/hello.ext4
+COPY build/vmlinux /opt/msbx/share/vmlinux
+COPY versions.env /opt/msbx/share/versions.env
+RUN cd /opt/msbx && find bin share -type f -exec sha256sum {} + > share/SHA256SUMS
+ENTRYPOINT ["/opt/msbx/bin/msbx-runner"]

@@ -1,0 +1,143 @@
+git-pkgs proxy caches package artifacts from upstream registries.
+
+With no command, proxy runs serve.
+
+Environment Variables:
+  PROXY_LISTEN           Listen address
+  PROXY_BASE_URL         Public URL
+  PROXY_STORAGE_URL      Storage URL (file:// or s3://)
+  PROXY_STORAGE_PATH     Storage directory (deprecated)
+  PROXY_DATABASE_DRIVER  Database driver (sqlite or postgres)
+  PROXY_DATABASE_PATH    SQLite database file
+  PROXY_DATABASE_URL     PostgreSQL connection URL
+  PROXY_LOG_LEVEL        Log level
+  PROXY_LOG_FORMAT       Log format
+  PROXY_ACCESS_LOG_PATH  JSONL access log path
+  PROXY_UPSTREAM_ALLOW_PRIVATE_HOSTS  Comma-separated private upstream hosts
+  PROXY_UPSTREAM_ALLOW_LOOPBACK       Permit loopback upstreams and redirects
+  PROXY_UPSTREAM_NPM                  npm registry upstream URL
+  PROXY_UPSTREAM_CARGO                Cargo index upstream URL
+  PROXY_UPSTREAM_CARGO_DOWNLOAD       Cargo download upstream URL
+  PROXY_UPSTREAM_GEM                  RubyGems upstream URL
+  PROXY_UPSTREAM_GO                   Go module proxy upstream URL
+  PROXY_UPSTREAM_GO_VULNDB            Go vulnerability database URL
+  PROXY_UPSTREAM_HEX                  Hex repository upstream URL
+  PROXY_UPSTREAM_HEX_API              Hex API upstream URL
+  PROXY_UPSTREAM_PUB                  pub registry upstream URL
+  PROXY_UPSTREAM_PYPI                 PyPI index and API upstream URL
+  PROXY_UPSTREAM_PYPI_DOWNLOAD        PyPI download upstream URL
+  PROXY_UPSTREAM_MAVEN                Maven repository upstream URL
+  PROXY_UPSTREAM_GRADLE_PLUGIN_PORTAL Gradle Plugin Portal upstream URL
+  PROXY_UPSTREAM_NUGET                NuGet API upstream URL
+  PROXY_UPSTREAM_NUGET_SEARCH         NuGet search upstream URL
+  PROXY_UPSTREAM_COMPOSER             Packagist API upstream URL
+  PROXY_UPSTREAM_COMPOSER_REPOSITORY  Packagist repository upstream URL
+  PROXY_UPSTREAM_CONAN                Conan registry upstream URL
+  PROXY_UPSTREAM_CHEF                 Chef Supermarket upstream URL
+  PROXY_UPSTREAM_CONDA                Conda channel upstream URL
+  PROXY_UPSTREAM_CRAN                 CRAN mirror upstream URL
+  PROXY_UPSTREAM_JULIA                Julia package server upstream URL
+  PROXY_UPSTREAM_SWIFT                Swift Package Registry upstream URL
+  PROXY_UPSTREAM_OCI_DEFAULT          Default OCI registry upstream URL
+  PROXY_UPSTREAM_DEBIAN               Debian repository upstream URL
+  PROXY_UPSTREAM_RPM                  RPM repository upstream URL
+  PROXY_GRADLE_BUILD_CACHE_READ_ONLY       Set false to allow Gradle PUT uploads (default true)
+  PROXY_GRADLE_BUILD_CACHE_MAX_UPLOAD_SIZE Max Gradle PUT request body size
+  PROXY_GRADLE_BUILD_CACHE_MAX_AGE         Gradle cache max age eviction
+  PROXY_GRADLE_BUILD_CACHE_MAX_SIZE        Gradle cache max total size
+  PROXY_GRADLE_BUILD_CACHE_SWEEP_INTERVAL  Gradle cache eviction sweep interval
+  PROXY_HEALTH_STORAGE_PROBE_INTERVAL      Storage health probe cache interval
+
+Usage:
+  proxy [flags]
+  proxy [command]
+
+Available Commands:
+  completion  Generate the autocompletion script for the specified shell
+  help        Help about any command
+  hosted      Push, list or delete packages on a running proxy
+  mirror      Pre-populate cache from PURLs, SBOMs, or registries
+  serve       Start the proxy server
+  stats       Show cache statistics
+
+Flags:
+      --access-log string        Path to the JSONL access log
+      --base-url string          Public URL of this proxy
+      --config string            Path to configuration file (YAML or JSON)
+      --database-driver string   Database driver: sqlite or postgres
+      --database-path string     Path to SQLite database file
+      --database-url string      PostgreSQL connection URL
+  -h, --help                     help for proxy
+      --listen string            Address to listen on
+      --log-format string        Log format: text, json
+      --log-level string         Log level: debug, info, warn, error
+      --storage-path string      Path to artifact storage directory (deprecated, use --storage-url)
+      --storage-url string       Storage URL (file:// or s3://)
+      --version                  Print version and exit
+
+Use "proxy [command] --help" for more information about a command.
+Start the proxy server.
+
+Environment Variables:
+  PROXY_LISTEN           Listen address
+  PROXY_BASE_URL         Public URL
+  PROXY_STORAGE_URL      Storage URL (file:// or s3://)
+  PROXY_STORAGE_PATH     Storage directory (deprecated)
+  PROXY_DATABASE_DRIVER  Database driver (sqlite or postgres)
+  PROXY_DATABASE_PATH    SQLite database file
+  PROXY_DATABASE_URL     PostgreSQL connection URL
+  PROXY_LOG_LEVEL        Log level
+  PROXY_LOG_FORMAT       Log format
+  PROXY_ACCESS_LOG_PATH  JSONL access log path
+  PROXY_UPSTREAM_ALLOW_PRIVATE_HOSTS  Comma-separated private upstream hosts
+  PROXY_UPSTREAM_ALLOW_LOOPBACK       Permit loopback upstreams and redirects
+  PROXY_UPSTREAM_NPM                  npm registry upstream URL
+  PROXY_UPSTREAM_CARGO                Cargo index upstream URL
+  PROXY_UPSTREAM_CARGO_DOWNLOAD       Cargo download upstream URL
+  PROXY_UPSTREAM_GEM                  RubyGems upstream URL
+  PROXY_UPSTREAM_GO                   Go module proxy upstream URL
+  PROXY_UPSTREAM_GO_VULNDB            Go vulnerability database URL
+  PROXY_UPSTREAM_HEX                  Hex repository upstream URL
+  PROXY_UPSTREAM_HEX_API              Hex API upstream URL
+  PROXY_UPSTREAM_PUB                  pub registry upstream URL
+  PROXY_UPSTREAM_PYPI                 PyPI index and API upstream URL
+  PROXY_UPSTREAM_PYPI_DOWNLOAD        PyPI download upstream URL
+  PROXY_UPSTREAM_MAVEN                Maven repository upstream URL
+  PROXY_UPSTREAM_GRADLE_PLUGIN_PORTAL Gradle Plugin Portal upstream URL
+  PROXY_UPSTREAM_NUGET                NuGet API upstream URL
+  PROXY_UPSTREAM_NUGET_SEARCH         NuGet search upstream URL
+  PROXY_UPSTREAM_COMPOSER             Packagist API upstream URL
+  PROXY_UPSTREAM_COMPOSER_REPOSITORY  Packagist repository upstream URL
+  PROXY_UPSTREAM_CONAN                Conan registry upstream URL
+  PROXY_UPSTREAM_CHEF                 Chef Supermarket upstream URL
+  PROXY_UPSTREAM_CONDA                Conda channel upstream URL
+  PROXY_UPSTREAM_CRAN                 CRAN mirror upstream URL
+  PROXY_UPSTREAM_JULIA                Julia package server upstream URL
+  PROXY_UPSTREAM_SWIFT                Swift Package Registry upstream URL
+  PROXY_UPSTREAM_OCI_DEFAULT          Default OCI registry upstream URL
+  PROXY_UPSTREAM_DEBIAN               Debian repository upstream URL
+  PROXY_UPSTREAM_RPM                  RPM repository upstream URL
+  PROXY_GRADLE_BUILD_CACHE_READ_ONLY       Set false to allow Gradle PUT uploads (default true)
+  PROXY_GRADLE_BUILD_CACHE_MAX_UPLOAD_SIZE Max Gradle PUT request body size
+  PROXY_GRADLE_BUILD_CACHE_MAX_AGE         Gradle cache max age eviction
+  PROXY_GRADLE_BUILD_CACHE_MAX_SIZE        Gradle cache max total size
+  PROXY_GRADLE_BUILD_CACHE_SWEEP_INTERVAL  Gradle cache eviction sweep interval
+  PROXY_HEALTH_STORAGE_PROBE_INTERVAL      Storage health probe cache interval
+
+Usage:
+  proxy serve [flags]
+
+Flags:
+      --access-log string        Path to the JSONL access log
+      --base-url string          Public URL of this proxy
+      --config string            Path to configuration file (YAML or JSON)
+      --database-driver string   Database driver: sqlite or postgres
+      --database-path string     Path to SQLite database file
+      --database-url string      PostgreSQL connection URL
+  -h, --help                     help for serve
+      --listen string            Address to listen on
+      --log-format string        Log format: text, json
+      --log-level string         Log level: debug, info, warn, error
+      --storage-path string      Path to artifact storage directory (deprecated, use --storage-url)
+      --storage-url string       Storage URL (file:// or s3://)
+      --version                  Print version and exit

@@ -1,0 +1,143 @@
+// msbx: run an OCI image inside a disposable microVM to sandbox coding agents.
+//
+// Phase (a) implements: build-kernel, build-runner, boot-test.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"time"
+
+	"msbx/internal/dockerrt"
+)
+
+func usage() {
+	fmt.Fprint(os.Stderr, `usage: msbx <command> [flags]
+
+Commands available in this build (phase a):
+  build-kernel   build the guest kernel (scripts/build-kernel.sh)
+  build-runner   build the msbx-runner image (make runner)
+  boot-test      boot a hello-world VM inside a runner container and report timings
+`)
+	os.Exit(2)
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	var err error
+	switch os.Args[1] {
+	case "build-kernel":
+		err = runScript(ctx, "scripts/build-kernel.sh", os.Args[2:]...)
+	case "build-runner":
+		err = runScript(ctx, "make", append([]string{"runner"}, os.Args[2:]...)...)
+	case "boot-test":
+		err = bootTest(ctx, os.Args[2:])
+	case "-h", "--help", "help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "msbx: unknown command %q\n", os.Args[1])
+		usage()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "msbx:", err)
+		os.Exit(1)
+	}
+}
+
+func runScript(ctx context.Context, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+func bootTest(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("boot-test", flag.ExitOnError)
+	image := fs.String("image", dockerrt.DefaultImage, "runner image")
+	runs := fs.Int("n", 5, "number of boots")
+	_ = fs.Parse(args)
+
+	rt, err := dockerrt.New()
+	if err != nil {
+		return err
+	}
+	defer rt.Close()
+	info, err := rt.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("docker: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "docker %s rootless=%v cgroup=v%s security=%v\n",
+		info.ServerVersion, info.Rootless, info.CgroupVersion, info.SecurityOptions)
+
+	base, err := runtimeBase()
+	if err != nil {
+		return err
+	}
+	for i := 0; i < *runs; i++ {
+		id := randID()
+		runDir := filepath.Join(base, "boot-test-"+id)
+		// Private by the 0700 parent; 01777 so the runner's distinct uids can
+		// create their sockets without CAP_DAC_OVERRIDE (docs/DESIGN.md).
+		if err := os.MkdirAll(runDir, 0o700); err != nil {
+			return err
+		}
+		if err := os.Chmod(runDir, 0o1777); err != nil {
+			return err
+		}
+		t0 := time.Now()
+		out, errOut, code, err := rt.Run(ctx, dockerrt.RunnerSpec{
+			Name:     "msbx-boot-test-" + id,
+			Image:    *image,
+			RunDir:   runDir,
+			CapAdd:   []string{"SETUID", "SETGID"},
+			CPUs:     1,
+			MemBytes: 1 << 30,
+			Pids:     256,
+			Network:  "none",
+			Labels:   map[string]string{"msbx.role": "boot-test"},
+		})
+		total := time.Since(t0)
+		_ = os.RemoveAll(runDir)
+		if err != nil {
+			return err
+		}
+		var rep map[string]any
+		_ = json.Unmarshal(out, &rep)
+		if code != 0 || rep == nil {
+			return fmt.Errorf("runner exited %d\nstdout: %s\nstderr: %s", code, out, errOut)
+		}
+		rep["total_with_container_ms"] = float64(total.Microseconds()) / 1000
+		b, _ := json.Marshal(rep)
+		fmt.Println(string(b))
+	}
+	return nil
+}
+
+func runtimeBase() (string, error) {
+	d := os.Getenv("XDG_RUNTIME_DIR")
+	if d == "" {
+		return "", fmt.Errorf("XDG_RUNTIME_DIR is not set")
+	}
+	p := filepath.Join(d, "msbx")
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		return "", err
+	}
+	return p, os.Chmod(p, 0o700)
+}
+
+func randID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}

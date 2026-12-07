@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Reproducible guest kernel build.
+#
+#   scripts/build-kernel.sh          build build/vmlinux from the pinned tarball
+#   scripts/build-kernel.sh --pin    verify kernel.org's signed sha256sums.asc with
+#                                    the pinned signing keys, print KERNEL_SHA256
+#
+# The build runs in a container from the pinned Debian image, with
+# SOURCE_DATE_EPOCH, KBUILD_BUILD_{USER,HOST,TIMESTAMP} fixed, so two builds of
+# the same inputs produce the same vmlinux (checked by `make kernel-verify`).
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=../versions.env
+. "$root/versions.env"
+
+major="${KERNEL_VERSION%%.*}"
+url_base="https://cdn.kernel.org/pub/linux/kernel/v${major}.x"
+tarball="linux-${KERNEL_VERSION}.tar.xz"
+cache="${MSBX_KERNEL_CACHE:-$root/build/cache}"
+mkdir -p "$cache" "$root/build"
+
+fetch() {
+  [ -f "$cache/$tarball" ] && return 0
+  curl -fL --proto '=https' -o "$cache/$tarball.part" "$url_base/$tarball"
+  mv "$cache/$tarball.part" "$cache/$tarball"
+}
+
+if [ "${1:-}" = "--pin" ]; then
+  fetch
+  gnupghome="$(mktemp -d)"; trap 'rm -rf "$gnupghome"' EXIT
+  curl -fsSL --proto '=https' -o "$cache/sha256sums.asc" "$url_base/sha256sums.asc"
+  for k in $KERNEL_SIGNING_KEYS; do
+    curl -fsSL --proto '=https' "https://git.kernel.org/pub/scm/docs/kernel/pgpkeys.git/plain/keys/${k}.asc" \
+      | gpg --homedir "$gnupghome" --batch --import
+  done
+  gpg --homedir "$gnupghome" --batch --status-fd 1 --verify "$cache/sha256sums.asc" 2>/dev/null \
+    | grep -E "^\[GNUPG:\] VALIDSIG ($(echo "$KERNEL_SIGNING_KEYS" | tr ' ' '|'))" >/dev/null \
+    || { echo "sha256sums.asc: no valid signature from a pinned key" >&2; exit 1; }
+  sum="$(awk -v f="$tarball" '$2==f {print $1}' "$cache/sha256sums.asc")"
+  [ -n "$sum" ] || { echo "$tarball not listed in sha256sums.asc" >&2; exit 1; }
+  echo "$sum  $cache/$tarball" | sha256sum -c -
+  echo "KERNEL_SHA256=$sum   # put this in versions.env"
+  exit 0
+fi
+
+[ -n "${KERNEL_SHA256:-}" ] || { echo "KERNEL_SHA256 is empty in versions.env: run $0 --pin first" >&2; exit 1; }
+fetch
+echo "$KERNEL_SHA256  $cache/$tarball" | sha256sum -c -
+
+docker build -q -f "$root/kernel/Dockerfile.builder" --build-arg DEBIAN_IMAGE="$DEBIAN_IMAGE" \
+  -t "msbx-kernel-builder:${KERNEL_VERSION}" "$root/kernel" >/dev/null
+
+epoch=1767225600 # 2026-01-01T00:00:00Z, fixed for reproducibility
+cid="$(docker create --network none \
+  -e KERNEL_VERSION -e SOURCE_DATE_EPOCH=$epoch \
+  -e KBUILD_BUILD_USER=msbx -e KBUILD_BUILD_HOST=msbx \
+  -e KBUILD_BUILD_TIMESTAMP="@$epoch" -e KBUILD_BUILD_VERSION=1 \
+  -w /build "msbx-kernel-builder:${KERNEL_VERSION}" bash -euo pipefail -c '
+    tar -xf /in/linux.tar.xz --strip-components=1
+    make -s ARCH=x86_64 allnoconfig
+    scripts/kconfig/merge_config.sh -m -O . .config /in/msbx.config >/dev/null
+    make -s ARCH=x86_64 olddefconfig
+    # Every option the fragment sets must survive dependency resolution.
+    missing=0
+    while IFS= read -r line; do
+      case "$line" in CONFIG_*=*) ;; *) continue ;; esac
+      opt="${line%%=*}"; val="${line#*=}"
+      if [ "$val" = n ]; then
+        grep -qx "$opt=y" .config && { echo "unexpected: $opt=y"; missing=1; }
+      else
+        grep -qx "$opt=$val" .config || { echo "dropped: $line"; missing=1; }
+      fi
+    done < /in/msbx.config
+    [ "$missing" = 0 ] || { echo "kernel config check failed" >&2; exit 1; }
+    make -s ARCH=x86_64 -j"$(nproc)" vmlinux
+    strip --strip-debug -o /out/vmlinux vmlinux
+    cp .config /out/config
+  ')"
+trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+docker cp "$cache/$tarball" "$cid:/in/linux.tar.xz"
+docker cp "$root/kernel/msbx.config" "$cid:/in/msbx.config"
+docker start -a "$cid"
+docker cp "$cid:/out/vmlinux" "$root/build/vmlinux"
+docker cp "$cid:/out/config" "$root/build/kernel.config"
+sha256sum "$root/build/vmlinux"

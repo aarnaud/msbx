@@ -1,0 +1,217 @@
+Launch a cloud-hypervisor VMM
+
+Usage: cloud-hypervisor-static [OPTIONS]
+
+Options:
+      --api-socket <API_SOCKET>
+          HTTP API socket (UNIX domain socket): path=<path> or fd=<fd>
+
+      --balloon <BALLOON>
+          Balloon parameters
+          "size=<balloon_size>,deflate_on_oom=on|off,free_page_reporting=on|off,iommu=off|virtio,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>"
+
+      --cmdline <CMDLINE>
+          Kernel command line
+
+      --console <CONSOLE>
+          Control (virtio) console:
+          "off|null|pty|tty|file=<path>|socket=<path>|tcp=<loopback_ip>:<port>,server=on,iommu=off|virtio,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>"
+          
+          [default: tty]
+
+      --cpus <CPUS>
+          CPU parameters
+          "boot=<boot_vcpus>,max=<max_vcpus>,topology=<threads_per_core>:<cores_per_die>:<dies_per_package>:<packages>,kvm_hyperv=on|off,kvm_hint_realtime=on|off,max_phys_bits=<maximum_number_of_physical_bits>,affinity=<list_of_vcpus_with_their_associated_cpuset>,features=<list_of_features_to_enable>,nested=on|off,core_scheduling=vm|vcpu|off,profile=host|path:<file>,x-cpuid-overrides=[[<leaf>,<subleaf>,<eax>,<ebx>,<ecx>,<edx>],...]"
+          
+          [default: boot=1,max_phys_bits=46]
+
+      --debug-console <DEBUG_CONSOLE>
+          Debug console: "off|null|pty|tty|file=<path>,iobase=<port in hex>"
+          
+          [default: off,iobase=0xe9]
+
+      --device <DEVICE>...
+          Direct device assignment parameters
+          "path=<device_path>,fd=<vfio_cdev_fd>,iommu=off|virtio|smmuv3,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>,x_nv_gpudirect_clique=<clique_id>,x_exclude_mmap_bars=[<bar>...]"
+
+      --disk <DISK>...
+          Disk parameters
+          "path=<disk_image_path>,readonly=on|off,direct=on|off,iommu=off|virtio,num_queues=<number_of_queues>,queue_size=<size_of_each_queue>,vhost_user=on|off,socket=<vhost_user_socket_path>,bw_size=<bytes>,bw_one_time_burst=<bytes>,bw_refill_time=<ms>,bw_burst_rate=<bytes_per_second>,bw_burst_seconds=<seconds>,bw_burst_recharge_seconds=<seconds>,ops_size=<io_ops>,ops_one_time_burst=<io_ops>,ops_refill_time=<ms>,ops_burst_rate=<io_ops_per_second>,ops_burst_seconds=<seconds>,ops_burst_recharge_seconds=<seconds>,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>,rate_limit_group=<group_id>,queue_affinity=<list_of_queue_indices_with_their_associated_cpuset>,serial=<serial_number>,backing_files=on|off,sparse=on|off,image_type=<raw,qcow2,vhd,vhdx,vmdk>,lock_granularity=byte-range|full,guest_block_size=<size_in_bytes>"
+
+      --event-monitor <EVENT_MONITOR>
+          Path to report events on: path=<path> or fd=<fd>
+
+      --firmware <FIRMWARE>
+          Path to firmware that is loaded in an architecture-specific way
+
+      --fs <FS>...
+          virtio-fs parameters
+          "tag=<tag_name>,socket=<socket_path>,num_queues=<number_of_queues>,queue_size=<size_of_each_queue>,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>"
+
+      --generic-vhost-user <GENERIC_VHOST_USER>...
+          generic vhost-user parameters "device_type=<ID number for virtio device type (FS, block,
+          net, etc) or symbolic name>,socket=<socket_path>,queue_sizes=<list of queue
+          sizes>,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>"
+
+      --guest-reset-action <GUEST_RESET_ACTION>
+          Action when the guest resets
+
+          Possible values:
+          - reset-vm:    Reset (reboot) the VM
+          - exit-vmm:    Exit Cloud Hypervisor
+          - shutdown-vm: Shut down the VM and keep Cloud Hypervisor running
+          
+          [default: reset-vm]
+
+      --guest-shutdown-action <GUEST_SHUTDOWN_ACTION>
+          Action when the guest shuts down
+
+          Possible values:
+          - exit-vmm:    Exit Cloud Hypervisor
+          - shutdown-vm: Shut down the VM and keep Cloud Hypervisor running
+          
+          [default: exit-vmm]
+
+      --initramfs <INITRAMFS>
+          Path to initramfs image
+
+      --kernel <KERNEL>
+          Path to kernel to load. This may be a kernel or firmware that supports a PVH entry point
+          (e.g. vmlinux) or architecture equivalent
+
+      --landlock
+          Enable Landlock
+
+      --landlock-rules <LANDLOCK_RULES>...
+          Landlock parameters "path=<path/to/{file/dir}>,access=[rw]"
+
+      --log-file <LOG_FILE>
+          Log file. Standard error is used if not specified
+
+      --log-format <LOG_FORMAT>
+          Log format. Common tokens: {boottime}, {wallclock}, {glog}, {localglog}, {thread},
+          {level}, {location}, {msg}. See docs/logging.md for the full list (per-field date/time
+          tokens, local-time variants, glog level letter).
+          
+          [default: "cloud-hypervisor: {boottime}s: <{thread}> {level}:{location} -- {msg}"]
+
+      --memory <MEMORY>
+          Memory parameters
+          "size=<guest_memory_size>,mergeable=on|off,shared=on|off,hugepages=on|off,hugepage_size=<hugepage_size>,hotplug_method=acpi|virtio-mem,hotplug_size=<hotpluggable_memory_size>,hotplugged_size=<hotplugged_memory_size>,prefault=on|off,reserve=on|off,thp=on|off"
+          (ACPI memory hotplug is deprecated: use hotplug_method=virtio-mem)
+          
+          [default: size=512M]
+
+      --memory-zone <MEMORY_ZONE>...
+          User defined memory zone parameters
+          "size=<guest_memory_region_size>,file=<backing_file>,shared=on|off,hugepages=on|off,hugepage_size=<hugepage_size>,host_numa_node=<node_id>,id=<zone_identifier>,hotplug_size=<hotpluggable_memory_size>,hotplugged_size=<hotplugged_memory_size>,prefault=on|off,reserve=on|off"
+
+      --net <NET>...
+          Network parameters
+          "tap=<if_name>,ip=<ip_addr>,mask=<net_mask>,mac=<mac_addr>,host_mac=<host_mac_addr>,fd=<[fd1,fd2,...]>,iommu=off|virtio,mtu=<mtu>,num_queues=<number_of_queues>,queue_size=<size_of_each_queue>,id=<device_id>,vhost_user=<vhost_user_enable>,socket=<vhost_user_socket_path>,vhost_mode=client|server,bw_size=<bytes>,bw_one_time_burst=<bytes>,bw_refill_time=<ms>,bw_burst_rate=<bytes_per_second>,bw_burst_seconds=<seconds>,bw_burst_recharge_seconds=<seconds>,ops_size=<io_ops>,ops_one_time_burst=<io_ops>,ops_refill_time=<ms>,ops_burst_rate=<io_ops_per_second>,ops_burst_seconds=<seconds>,ops_burst_recharge_seconds=<seconds>,pci_segment=<segment_id>,pci_device_id=<pci_slot>,offload_tso=on|off,offload_ufo=on|off,offload_csum=on|off"
+
+      --no-shutdown
+          Do not exit Cloud Hypervisor when the guest shuts down [deprecated: use
+          --guest-shutdown-action=shutdown-vm]
+
+      --numa <NUMA>...
+          Settings related to a given NUMA node
+          "guest_numa_id=<node_id>,cpus=<cpus_id>,distances=<list_of_distances_to_destination_nodes>,device_id=<device_id>,memory_zones=<list_of_memory_zones>,pci_segments=<list_of_pci_segments>"
+
+      --pci-segment <PCI_SEGMENT>...
+          PCI Segment parameters
+          "pci_segment=<segment_id>,mmio32_aperture_weight=<scale>,mmio64_aperture_weight=<scale>"
+
+      --platform <PLATFORM>
+          Platform configuration parameters
+          "num_pci_segments=<num_pci_segments>,iommu_segments=<list_of_segments>,iommu_address_width=<bits>,iommufd=on|off,iommufd_fd=<fd>,vfio_p2p_dma=on|off,system_manufacturer=<dmi_system_manufacturer>,system_product_name=<dmi_system_product_name>,system_version=<dmi_system_version>,system_serial_number=<dmi_system_serial_number>,system_uuid=<dmi_system_uuid>,system_sku_number=<dmi_system_sku_number>,system_family=<dmi_system_family>,oem_strings=<list_of_strings>,chassis_asset_tag=<dmi_chassis_asset_tag>"
+
+      --pmem <PMEM>...
+          Persistent memory parameters
+          "file=<backing_file_path>,size=<persistent_memory_size>,iommu=off|virtio,discard_writes=on|off,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>"
+
+      --pvpanic
+          Enable pvpanic device
+
+      --rate-limit-group <RATE_LIMIT_GROUP>...
+          Rate Limit Group parameters
+          "bw_size=<bytes>,bw_one_time_burst=<bytes>,bw_refill_time=<ms>,bw_burst_rate=<bytes_per_second>,bw_burst_seconds=<seconds>,bw_burst_recharge_seconds=<seconds>,ops_size=<io_ops>,ops_one_time_burst=<io_ops>,ops_refill_time=<ms>,ops_burst_rate=<io_ops_per_second>,ops_burst_seconds=<seconds>,ops_burst_recharge_seconds=<seconds>,id=<device_id>"
+
+      --restore <RESTORE>
+          Restore from a VM snapshot.
+          Restore parameters
+          "source_url=<source_url>,prefault=on|off,memory_restore_mode=copy|ondemand|ondemand_no_background_fetch_pages|copyonwrite,external_fds=[net(<id>)@[<fd>,...],vfio(<id>)@[<fd>],iommu@[<fd>]],resume=true|false,zone_updates=<list_of_updates>,serial_file=<path>|serial_socket=<path>|serial_tcp=<ip>:<port>,console_file=<path>|console_socket=<path>|console_tcp=<ip>:<port>"
+          
+          `source_url` should be a valid URL (e.g file:///foo/bar or tcp://192.168.1.10/foo)
+          `prefault` controls eager prefaulting for the copy-based restore path (disabled by
+          default)
+          `memory_restore_mode=copy` preserves the existing eager read-copy restore behavior,
+          `memory_restore_mode=ondemand` enables lazy demand paging and fails restore if userfaultfd
+          support is unavailable, `memory_restore_mode=ondemand_no_background_fetch_pages` does the
+          same without prefaulting pages in the background, and `memory_restore_mode=copyonwrite`
+          maps the snapshot file copy-on-write (plain private RAM only; falls back to copy
+          otherwise)
+          `external_fds` provides replacement file descriptors. `net(<id>)` entries replace the FDs
+          of network devices, `vfio(<id>)` entries replace VFIO cdev FDs, and `iommu` provides the
+          iommufd FD. Do not combine `external_fds` with legacy FD fields.
+          `net_fds=<list_of_net_ids_with_their_associated_fds>`,
+          `vfio_fds=<list_of_vfio_ids_with_their_associated_fd>` and `iommufd_fd=<fd>` are
+          deprecated; use `external_fds` instead.
+          `resume` controls whether the VM will be directly resumed after restore
+          `zone_updates` can be used to update NUMA memory zones. Expects a list of elements in the
+          form `id@host_numa_node`
+
+      --rng <RNG>
+          Random number generator parameters
+          "src=<entropy_source_path>,iommu=off|virtio,pci_segment=<segment_id>,pci_device_id=<pci_slot>"
+          
+          [default: src=/dev/urandom]
+
+      --rtc [<RTC>]
+          Virtio RTC parameters
+          "iommu=off|virtio,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>".
+          Passing --rtc with no arguments enables the device with default settings.
+
+      --seccomp <SECCOMP>
+          Action on prohibited system calls
+
+          Possible values:
+          - true:  Terminate Cloud Hypervisor on prohibited system calls
+          - false: Disable system call filtering
+          - log:   Allow prohibited system calls but log them
+          - errno: Fail prohibited system calls with EPERM
+          
+          [default: true]
+
+      --serial <SERIAL>
+          Control serial port:
+          "off|null|pty|tty|file=<path>|socket=<path>|tcp=<loopback_ip>:<port>,server=on"
+          
+          [default: null]
+
+      --tpm <TPM>
+          TPM device "(UNIX Domain Socket from swtpm) socket=</path/to/a/socket>"
+
+      --user-device <USER_DEVICE>...
+          Userspace device
+          "socket=<socket_path>,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>"
+
+  -v...
+          Increase log verbosity: -v for info, -vv for debug, -vvv for trace
+
+      --vdpa <VDPA>...
+          vDPA device
+          "path=<device_path>,num_queues=<number_of_queues>,iommu=off|virtio,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>"
+
+  -V, --version
+          Print version
+
+      --vsock <VSOCK>
+          Virtio VSOCK parameters
+          "cid=<context_id>,socket=<socket_path>,socket_type=stream|seqpacket,iommu=off|virtio,id=<device_id>,pci_segment=<segment_id>,pci_device_id=<pci_slot>"
+
+      --watchdog
+          Enable virtio-watchdog device
+
+  -h, --help
+          Print help (see a summary with '-h')

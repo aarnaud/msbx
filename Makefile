@@ -1,0 +1,55 @@
+include versions.env
+export
+
+# Optional mirrors for restricted build networks (see runner/Dockerfile).
+MSBX_CARGO_REGISTRY ?=
+MSBX_GOPROXY ?=
+RUNNER_IMAGE ?= msbx-runner:dev
+
+GO ?= go
+GOFLAGS_STATIC = CGO_ENABLED=0 $(GO) build -trimpath -ldflags='-s -w'
+
+.PHONY: all build test vet kernel kernel-pin runner boot-test clean
+
+all: build
+
+build:
+	mkdir -p bin
+	$(GOFLAGS_STATIC) -o bin/msbx ./cmd/msbx
+	$(GOFLAGS_STATIC) -o bin/msbx-runner ./cmd/msbx-runner
+	$(GOFLAGS_STATIC) -o bin/msbx-init ./cmd/msbx-init
+
+test:
+	$(GO) test ./...
+
+vet:
+	$(GO) vet ./...
+
+kernel-pin:
+	scripts/build-kernel.sh --pin
+
+kernel: build/vmlinux
+build/vmlinux: kernel/msbx.config kernel/Dockerfile.builder versions.env
+	scripts/build-kernel.sh
+
+runner: build/vmlinux
+	docker build -f runner/Dockerfile -t $(RUNNER_IMAGE) \
+	  --build-arg DEBIAN_IMAGE=$(DEBIAN_IMAGE) \
+	  --build-arg RUST_IMAGE=$(RUST_IMAGE) \
+	  --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) \
+	  --build-arg CH_VERSION=$(CH_VERSION) \
+	  --build-arg CH_SHA256=$(CH_SHA256) \
+	  --build-arg CH_REMOTE_SHA256=$(CH_REMOTE_SHA256) \
+	  --build-arg VIRTIOFSD_VERSION=$(VIRTIOFSD_VERSION) \
+	  --build-arg VIRTIOFSD_SRC_SHA256=$(VIRTIOFSD_SRC_SHA256) \
+	  --build-arg PKGS_PROXY_VERSION=$(PKGS_PROXY_VERSION) \
+	  --build-arg PKGS_PROXY_SHA256=$(PKGS_PROXY_SHA256) \
+	  --build-arg CARGO_REGISTRY=$(MSBX_CARGO_REGISTRY) \
+	  --build-arg GOPROXY=$(MSBX_GOPROXY) \
+	  .
+
+boot-test: build
+	bin/msbx boot-test -n 10
+
+clean:
+	rm -rf bin build/vmlinux build/kernel.config
