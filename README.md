@@ -109,6 +109,18 @@ Tests (need KVM and Docker): `test/run-all.sh` runs every acceptance suite
 (190 checks); with `MSBX_TEST_RUNTIME=host` in `test/images/hostharness` they
 run against host mode. `test/bench-modes.sh` compares the two modes.
 
+## Install a release
+
+Each `v*` tag publishes a GitHub release:
+- `msbx_<version>_linux_amd64.tar.gz`, which contains the `msbx` binary;
+- `SHA256SUMS`;
+- a build provenance attestation.
+
+The binary is pinned by digest to the runner image that the release's acceptance tests
+ran, `ghcr.io/<owner>/msbx-runner:<version>@sha256:…`, and pulls it on first use.
+`msbx version` shows both. `msbx host-setup` is built into the binary.
+`build-kernel` and `build-runner` still need a checkout.
+
 ## CI and the published image
 
 `.github/workflows/ci.yml` runs on every push and pull request:
@@ -120,6 +132,8 @@ run against host mode. `test/bench-modes.sh` compares the two modes.
 4. **publish:** pushes the tested image, unchanged apart from OCI labels, on `main` and
    `v*` tags, with a build provenance attestation:
    `ghcr.io/<owner>/msbx-runner:{latest,main,sha-<commit>,<version>}`.
+5. **release:** for `v*` tags only. It builds the binary pinned to that image and creates
+   the GitHub release; `-rc` style tags become prereleases.
 
 To use it: `docker pull ghcr.io/<owner>/msbx-runner:latest`, then pass
 `--runner-image ghcr.io/<owner>/msbx-runner:latest`. You can check it with

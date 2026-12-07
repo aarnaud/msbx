@@ -12,6 +12,7 @@ user="${2:-${SUDO_USER:-$USER}}"
 dst=/var/lib/msbx/host-root
 launcher="$dst/opt/msbx/bin/msbx-runner"
 
+docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
 cid=$(docker create "$image")
 trap 'docker rm -f "$cid" >/dev/null' EXIT
 sudo mkdir -p /var/lib/msbx

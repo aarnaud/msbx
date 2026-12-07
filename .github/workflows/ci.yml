@@ -1,10 +1,12 @@
-# Build, test, publish.
+# Build, test, publish, release.
 #   check       gofmt, go vet, unit tests
 #   image       binaries, guest kernel (cached by its pins), msbx-runner image
 #   acceptance  every acceptance suite (test/run-all.sh) on a KVM runner,
 #               against the image built above
 #   publish     push that same image to GHCR (main and v* tags only), with a
 #               build provenance attestation
+#   release     v* tags: the msbx binary (pinned to that image by digest),
+#               SHA256SUMS and provenance, as a GitHub release
 # Actions are pinned by commit SHA (the tag is in the comment), like every
 # other pin in this repository (versions.env).
 name: ci
@@ -157,6 +159,9 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -212,3 +217,68 @@ jobs:
           subject-name: ${{ steps.name.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  release:
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: build the release binary
+        env:
+          TAG: ${{ github.ref_name }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          case "$DIGEST" in sha256:*) ;; *) echo "no image digest from publish" >&2; exit 1 ;; esac
+          ver=${TAG#v}
+          # The image this exact release was tested with, pinned by digest.
+          ref="$IMAGE:$ver@$DIGEST"
+          name="msbx_${ver}_linux_amd64"
+          mkdir -p "dist/$name"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags "-s -w -X main.version=$ver -X msbx/internal/dockerrt.DefaultImage=$ref" \
+            -o "dist/$name/msbx" ./cmd/msbx
+          cp README.md "dist/$name/"
+          cp docs/DESIGN.md "dist/$name/DESIGN.md"
+          "dist/$name/msbx" version
+          tar -C dist --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)
+          {
+            echo "## Install"
+            echo
+            echo '```sh'
+            echo "curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name.tar.gz"
+            echo "curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/SHA256SUMS"
+            echo "sha256sum -c SHA256SUMS"
+            echo "gh attestation verify $name.tar.gz --repo $GITHUB_REPOSITORY   # optional: build provenance"
+            echo "tar xzf $name.tar.gz && install -m 0755 $name/msbx ~/.local/bin/msbx"
+            echo "msbx doctor"
+            echo '```'
+            echo
+            echo "Linux x86_64 with KVM and Docker. This msbx runs the runner image"
+            echo "\`$ref\`, pulled on first use (the image the acceptance tests ran)."
+          } > dist/notes.md
+          echo "NAME=$name" >> "$GITHUB_ENV"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          pre=()
+          case "$TAG" in *-*) pre=(--prerelease) ;; esac
+          gh release create "$TAG" "dist/$NAME.tar.gz" dist/SHA256SUMS \
+            --verify-tag --title "msbx $TAG" --notes-file dist/notes.md --generate-notes "${pre[@]}"

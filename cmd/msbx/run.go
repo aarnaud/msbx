@@ -306,8 +306,13 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 			return 1, err
 		}
 		vm = h
-	} else if err := rt.EnsureNetwork(ctx, dockerrt.EgressNetwork); err != nil {
-		return 1, err
+	} else {
+		if err := rt.EnsureImage(ctx, *runnerImage, os.Stderr); err != nil {
+			return 1, err
+		}
+		if err := rt.EnsureNetwork(ctx, dockerrt.EgressNetwork); err != nil {
+			return 1, err
+		}
 	}
 	netArgs, err := runnerPolicyArgs(runCfg, "")
 	if err != nil {

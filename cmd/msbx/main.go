@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"msbx/internal/dockerrt"
+	"msbx/scripts"
 )
 
 func usage() {
@@ -138,7 +139,9 @@ func main() {
 	case "__hostd":
 		err = runHostd(os.Args[2:])
 	case "host-setup":
-		err = runScript(ctx, "scripts/host-setup.sh", os.Args[2:]...)
+		err = hostSetup(ctx, os.Args[2:])
+	case "version", "--version":
+		fmt.Printf("msbx %s\nrunner image: %s\n", version, dockerrt.DefaultImage)
 	case "build-kernel":
 		err = runScript(ctx, "scripts/build-kernel.sh", os.Args[2:]...)
 	case "build-runner":
@@ -267,4 +270,26 @@ func randID() string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// version is set by release builds (-ldflags "-X main.version=1.2.3").
+var version = "dev"
+
+// hostSetup runs the embedded scripts/host-setup.sh (no checkout needed):
+// host-setup [IMAGE] [USER], IMAGE defaulting to this msbx's runner image.
+func hostSetup(ctx context.Context, args []string) error {
+	f, err := os.CreateTemp("", "msbx-host-setup-*.sh")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(scripts.HostSetup); err != nil {
+		f.Close()
+		return err
+	}
+	f.Close()
+	if len(args) == 0 {
+		args = []string{dockerrt.DefaultImage}
+	}
+	return runScript(ctx, "bash", append([]string{f.Name()}, args...)...)
 }

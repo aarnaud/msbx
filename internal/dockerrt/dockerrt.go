@@ -24,7 +24,13 @@ import (
 	"github.com/moby/moby/client"
 )
 
-const DefaultImage = "msbx-runner:dev"
+// DefaultImage is the runner image msbx uses unless told otherwise: the
+// local build (make runner) in a checkout; release builds set it with
+//
+//	-ldflags "-X msbx/internal/dockerrt.DefaultImage=ghcr.io/<owner>/msbx-runner:<version>@sha256:<digest>"
+//
+// (pinned by digest, pulled on first use).
+var DefaultImage = "msbx-runner:dev"
 
 type Runtime struct {
 	cli *client.Client
@@ -569,4 +575,21 @@ func (r *Runtime) StartContainer(ctx context.Context, id string) error {
 func (s RunnerSpec) WithEntrypoint(argv ...string) RunnerSpec {
 	s.Entrypoint, s.Args = argv, nil
 	return s
+}
+
+// EnsureImage pulls ref if it is not present and names a registry image
+// (a local-only tag such as msbx-runner:dev cannot be pulled: say how to
+// build it).
+func (r *Runtime) EnsureImage(ctx context.Context, ref string, progress io.Writer) error {
+	if _, err := r.InspectImage(ctx, ref); err == nil {
+		return nil
+	} else if !errors.Is(err, ErrImageNotFound) {
+		return err
+	}
+	name := strings.SplitN(ref, "@", 2)[0]
+	if !strings.Contains(strings.SplitN(name, ":", 2)[0], "/") {
+		return fmt.Errorf("runner image %s not found: build it with `make runner` in a msbx checkout, or use a released msbx (it pulls its runner image)", ref)
+	}
+	fmt.Fprintf(progress, "msbx: pulling the runner image %s\n", ref)
+	return r.PullImage(ctx, ref, nil)
 }

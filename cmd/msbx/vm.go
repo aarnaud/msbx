@@ -119,6 +119,12 @@ func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
 		// and their root disks built already.
 		info = &dockerrt.Info{}
 	}
+	if cfg.Runtime == "container" {
+		if err := rt.EnsureImage(ctx, cf.runnerImage, os.Stderr); err != nil {
+			rt.Close()
+			return nil, err
+		}
+	}
 	var vm vmRuntime = rt
 	if cfg.Runtime == "host" {
 		h, err := newHostRuntime()
