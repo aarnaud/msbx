@@ -158,7 +158,7 @@ func cmdDisk(ctx context.Context, args []string) error {
 // ---- msbx cache-disk reset | clean | resize ----
 
 func cmdCacheDisk(ctx context.Context, args []string) error {
-	usage := errors.New("usage: msbx cache-disk reset [--yes] [--stop] | clean [--subdir cargo-target|cargo-registry|npm|pip|go]... [--yes] | resize SIZE")
+	usage := errors.New("usage: msbx cache-disk reset [--yes] [--stop] | clean [--subdir cargo-target|cargo-registry|npm|pip|go|claude]... [--yes] | resize SIZE")
 	if len(args) == 0 {
 		return usage
 	}
@@ -264,7 +264,7 @@ func (e *vmEnv) mkCacheDisk(ctx context.Context) error {
 // cacheDiskClean empties cache subdirectories through the guest agent (the
 // VM is started if needed), then trims, so the host gets the space back.
 func (e *vmEnv) cacheDiskClean(ctx context.Context, subdirs []string, yes bool) error {
-	what := "every cache subdirectory"
+	what := "every cache subdirectory except claude (Claude Code sessions)"
 	if len(subdirs) > 0 {
 		what = strings.Join(subdirs, ", ")
 	}

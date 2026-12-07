@@ -50,11 +50,13 @@ Package registries (phase h):
   cache reset [--yes]       wipe the registry cache and its database
 
 Disks (phase i):
+  home show | sync          the home profile (config home:, user config only) sent to the guest at every start
+  claude export DIR         copy the guest's Claude Code transcripts to DIR (read-only use)
   doctor                    check KVM, Docker, the runner image (checksums), disk space, risky settings
   disk ls                   every msbx disk: apparent and allocated size, path; host free space
   cache-disk reset [--yes] [--stop]
                             recreate this workspace's cache disk empty (VM stopped)
-  cache-disk clean [--subdir cargo-target|cargo-registry|npm|pip|go]... [--yes]
+  cache-disk clean [--subdir cargo-target|cargo-registry|npm|pip|go|claude]... [--yes]
                             empty cache subdirectories in the guest, then trim
   cache-disk resize SIZE    grow the cache disk (online when the VM runs)
   config show               effective configuration and where each value comes from
@@ -112,6 +114,10 @@ func main() {
 		err = cmdInit(ctx, os.Args[2:])
 	case "cache":
 		err = cmdCache(ctx, os.Args[2:])
+	case "home":
+		err = cmdHome(ctx, os.Args[2:])
+	case "claude":
+		err = cmdClaude(ctx, os.Args[2:])
 	case "doctor":
 		err = cmdDoctor(ctx, os.Args[2:])
 	case "pause", "resume":

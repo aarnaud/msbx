@@ -63,6 +63,21 @@ Build caches (cargo target, npm, pip, go) go to a per-workspace cache disk at
 sparse and trimmed; the VM pauses if the host's free space drops below
 `disks.host_free_floor` (default 10G). `msbx help` lists every command.
 
+Your own settings: in `~/.config/msbx/config.yaml` (never in a repository's
+`.msbx.yaml`), list what a VM gets of your home. The list is copied one way at every
+start; secrets are refused and settings sanitized:
+
+```yaml
+home:
+  files: ["~/.claude/CLAUDE.md", "~/.claude/settings.json", "~/.claude/skills"]
+  env_passthrough: [CLAUDE_CODE_OAUTH_TOKEN]   # from `claude setup-token`, read from your shell
+```
+
+Your git name and email come along; credential helpers and signing keys don't. Claude Code
+sessions live on the workspace's cache disk and survive `msbx rm`. Settings, hooks and skills
+are reset from your profile at every start. `msbx home show` previews the profile;
+`msbx claude export DIR` copies transcripts out to read.
+
 `msbx doctor` checks the host. `runtime: host` (in `~/.config/msbx/config.yaml`)
 needs a one-time `msbx host-setup` by an administrator.
 

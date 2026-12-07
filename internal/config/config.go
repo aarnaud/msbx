@@ -31,6 +31,26 @@ type File struct {
 	Disks       *DiskFile       `yaml:"disks"`
 	Policy      *PolicyFile     `yaml:"policy"`
 	Registries  *RegistriesFile `yaml:"registries"`
+	Home        *HomeFile       `yaml:"home"`
+}
+
+// HomeFile: what of the host user's home the guests get (user config only:
+// a repository's .msbx.yaml must not be able to pull host files into a VM).
+type HomeFile struct {
+	GitIdentity    *bool    `yaml:"git_identity"`    // user.name / user.email only
+	Files          []string `yaml:"files"`           // allow-list, ~/ paths; copied host -> guest at every start
+	EnvPassthrough []string `yaml:"env_passthrough"` // variable names; values read from the shell per session
+	ClaudeHooks    *bool    `yaml:"claude_hooks"`    // keep "hooks" in the copied Claude settings.json
+	ClaudeState    *bool    `yaml:"claude_state"`    // Claude Code state on the cache disk (default true)
+}
+
+// Home is the effective home profile.
+type Home struct {
+	GitIdentity    bool
+	Files          []string
+	EnvPassthrough []string
+	ClaudeHooks    bool
+	ClaudeState    bool
 }
 
 type DiskFile struct {
@@ -59,6 +79,7 @@ type Config struct {
 	Allow       []string // accumulated: user config, then workspace, then flags
 	DNSRefusal  string
 	Registries  Registries
+	Home        Home
 
 	// Source of each key: "default", "flag", a file path.
 	Sources map[string]string
@@ -97,6 +118,7 @@ func Defaults(h Host) *Config {
 		Runtime: "container", CPUs: cpus, MemoryMiB: mem, Image: "msbx-base",
 		UpperMiB: 50 << 10, DockerMiB: 100 << 10, CacheMiB: 50 << 10, FloorMiB: 10 << 10,
 		Preset: "balanced", DNSRefusal: "refused", Registries: defaultRegistries(),
+		Home:    Home{GitIdentity: true, ClaudeState: true},
 		Sources: map[string]string{},
 	}
 	for _, k := range Keys {
@@ -106,7 +128,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -139,6 +161,9 @@ func Load(h Host, workspace string, flags *File) (*Config, error) {
 		dec.KnownFields(true)
 		if err := dec.Decode(&f); err != nil && err.Error() != "EOF" {
 			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		if f.Home != nil && p != UserConfigPath() {
+			return nil, fmt.Errorf("%s: home: is only accepted in %s (a repository must not choose which host files enter a VM)", p, UserConfigPath())
 		}
 		if err := c.apply(&f, p); err != nil {
 			return nil, err
@@ -222,6 +247,33 @@ func (c *Config) apply(f *File, src string) error {
 			return err
 		}
 	}
+	if h := f.Home; h != nil {
+		if h.GitIdentity != nil {
+			c.Home.GitIdentity, c.Sources["home.git_identity"] = *h.GitIdentity, src
+		}
+		if h.Files != nil {
+			for _, p := range h.Files {
+				if !strings.HasPrefix(p, "~/") || strings.Contains(p, "..") {
+					return fmt.Errorf("home.files (%s): %q: give paths as ~/... inside your home, without ..", src, p)
+				}
+			}
+			c.Home.Files, c.Sources["home.files"] = h.Files, src
+		}
+		if h.EnvPassthrough != nil {
+			for _, n := range h.EnvPassthrough {
+				if !envNameRe.MatchString(n) {
+					return fmt.Errorf("home.env_passthrough (%s): %q is not a variable name", src, n)
+				}
+			}
+			c.Home.EnvPassthrough, c.Sources["home.env_passthrough"] = h.EnvPassthrough, src
+		}
+		if h.ClaudeHooks != nil {
+			c.Home.ClaudeHooks = *h.ClaudeHooks
+		}
+		if h.ClaudeState != nil {
+			c.Home.ClaudeState, c.Sources["home.claude_state"] = *h.ClaudeState, src
+		}
+	}
 	if d := f.Disks; d != nil {
 		for _, x := range []struct {
 			v   *string
@@ -269,6 +321,14 @@ func (c *Config) Value(key string) string {
 		return FormatMiB(c.CacheMiB)
 	case "disks.host_free_floor":
 		return FormatMiB(c.FloorMiB)
+	case "home.git_identity":
+		return strconv.FormatBool(c.Home.GitIdentity)
+	case "home.files":
+		return "[" + strings.Join(c.Home.Files, ", ") + "]"
+	case "home.env_passthrough":
+		return "[" + strings.Join(c.Home.EnvPassthrough, ", ") + "]"
+	case "home.claude_state":
+		return strconv.FormatBool(c.Home.ClaudeState)
 	case "policy.preset":
 		return c.Preset
 	case "policy.allow":
@@ -519,3 +579,5 @@ func humanDur(d string) string {
 	}
 	return n + " " + w
 }
+
+var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

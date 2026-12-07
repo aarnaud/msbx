@@ -301,6 +301,8 @@ func (e *vmEnv) start(ctx context.Context) error {
 		GID:        uint32(os.Getgid()),
 		UserName:   name,
 		Workspace:  e.ws,
+		// Claude state on the cache disk (sessions survive rm).
+		ClaudeState: e.cfg.Home.ClaudeState,
 	}
 	if spec, err := effectiveSpec(e.cfg, e.vmDir); err == nil {
 		gcfg.AgentsMD = agentsmd.Render(e.ws, spec, cooldownText(e.cfg))
@@ -369,6 +371,11 @@ func (e *vmEnv) start(ctx context.Context) error {
 	}
 	if err := e.waitReady(ctx, containerName(e.id), 60*time.Second); err != nil {
 		return err
+	}
+	// The home profile, and a fresh managed Claude config, before anything
+	// runs in the guest.
+	if err := e.homeSync(true); err != nil {
+		fmt.Fprintf(os.Stderr, "msbx: warning: %v\n", err)
 	}
 	// A host daemon left from an earlier run of this VM keeps its forwards
 	// (they reach the new VM through the same run dir path).

@@ -232,8 +232,7 @@ func writeAgentsMD(cfg *proto.GuestConfig, home string) error {
 	if home == "" || home == "/" {
 		return nil
 	}
-	for _, rel := range []string{"AGENTS.md", ".claude/CLAUDE.md", ".codex/AGENTS.md"} {
-		dst := filepath.Join(home, rel)
+	for _, dst := range []string{filepath.Join(home, "AGENTS.md"), filepath.Join(claudeDir(cfg, home), "CLAUDE.md"), filepath.Join(home, ".codex/AGENTS.md")} {
 		if _, err := os.Lstat(dst); err == nil {
 			continue
 		}

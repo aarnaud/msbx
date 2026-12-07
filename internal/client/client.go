@@ -222,3 +222,81 @@ func pumpStdin(conn *session.Conn, in io.Reader, tty bool, detach func()) {
 		}
 	}
 }
+
+// Upload sends req, then r as Stdin frames, and returns the agent's final
+// response (home-sync).
+func (c *Client) Upload(req session.Request, r io.Reader) (*session.Response, error) {
+	conn, nc, resp, err := c.dial(req)
+	if err != nil {
+		return nil, err
+	}
+	defer nc.Close()
+	if !resp.OK {
+		return resp, errors.New(resp.Error)
+	}
+	buf := make([]byte, 256<<10)
+	for {
+		n, rerr := r.Read(buf)
+		if n > 0 {
+			if err := conn.WriteFrame(session.FrameStdin, buf[:n]); err != nil {
+				return nil, err
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
+	if err := conn.WriteFrame(session.FrameStdin, nil); err != nil {
+		return nil, err
+	}
+	_ = nc.SetReadDeadline(time.Now().Add(2 * time.Minute))
+	typ, p, err := conn.ReadFrame()
+	if err != nil {
+		return nil, err
+	}
+	var final session.Response
+	if typ != session.FrameCtrl || json.Unmarshal(p, &final) != nil {
+		return nil, errors.New("session agent: bad response")
+	}
+	if !final.OK {
+		return &final, errors.New(final.Error)
+	}
+	return &final, nil
+}
+
+// Download sends req and copies the Stdout frames that follow to w, until
+// the Exit frame (claude-export).
+func (c *Client) Download(req session.Request, w io.Writer) error {
+	conn, nc, resp, err := c.dial(req)
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	if !resp.OK {
+		return errors.New(resp.Error)
+	}
+	for {
+		_ = nc.SetReadDeadline(time.Now().Add(2 * time.Minute))
+		typ, p, err := conn.ReadFrame()
+		if err != nil {
+			return err
+		}
+		switch typ {
+		case session.FrameStdout:
+			if _, err := w.Write(p); err != nil {
+				return err
+			}
+		case session.FrameExit:
+			var ex session.Exit
+			if json.Unmarshal(p, &ex) == nil && ex.Code != 0 {
+				return fmt.Errorf("guest: export failed (%d)", ex.Code)
+			}
+			return nil
+		case session.FrameStderr:
+			return errors.New(string(p))
+		}
+	}
+}

@@ -28,6 +28,9 @@ import (
 )
 
 func main() {
+	if childMain() { // home-install / claude-export, as the guest user
+		return
+	}
 	if os.Getpid() != 1 {
 		fmt.Fprintln(os.Stderr, "msbx-init: must run as PID 1")
 		os.Exit(1)

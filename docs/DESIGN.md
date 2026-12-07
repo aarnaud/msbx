@@ -1205,3 +1205,107 @@ Checked against the spec's hardening list and the code as it stands.
 - **Image integrity check:** `doctor` detects corruption, not a malicious image. The
   manifest ships in the image.
 - **Suspend:** the logind path is untested here, because there is no system bus and the host cannot suspend.
+
+## 19. Home profile and Claude Code state
+
+### What it is
+The guest never sees the host's `$HOME`. The user chooses, in
+`~/.config/msbx/config.yaml` only, what of it a VM gets:
+
+```yaml
+home:
+  git_identity: true                 # default: user.name / user.email, nothing else
+  files: ["~/.claude/CLAUDE.md", "~/.claude/settings.json", "~/.claude/skills", "~/.config/nvim"]
+  env_passthrough: [CLAUDE_CODE_OAUTH_TOKEN, GH_TOKEN]
+  claude_hooks: false                # default: drop "hooks" from the copied settings.json
+  claude_state: true                 # default: Claude Code state on the cache disk
+```
+
+A `home:` section in a workspace `.msbx.yaml` is an error. A repository must not choose
+which host files enter a VM.
+
+### One way: host to guest
+- At every start, `msbx` builds the profile (`internal/homeprofile`) and streams it as a tar
+  to the guest agent over vsock (session op `home-sync`). `msbx home sync` does the same
+  for a running VM. `msbx home show` previews what would be sent.
+- Paths under `~/.claude/` go to the guest's Claude config dir; the rest go to the guest
+  user's home.
+- **Nothing is mounted, and nothing comes back.** The one guest-to-host path is
+  `msbx claude export DIR`, which copies transcripts out (below).
+
+### What is refused, sanitized or generated
+- **Refused, and reported by `home show` and at start:**
+  - symlinks, anywhere on the way;
+  - secret locations: `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`,
+    `.password-store`, `.credentials.json`, `.git-credentials`, `.netrc`, `.pgpass`,
+    `.pypirc`, `.claude.json`, `*.pem|key|p12|pfx|gpg|asc`, `id_*` but not `*.pub`;
+  - content that looks like a credential: private keys and GitHub, Anthropic, OpenAI,
+    AWS, Slack, GitLab and Google tokens, and `_authToken=`;
+  - files over 2 MiB. The whole profile is capped at 16 MiB and 4000 entries.
+- **Sanitized:** Claude `settings.json` and `settings.local.json` lose `env`, `apiKeyHelper`,
+  `awsAuthRefresh`, `awsCredentialExport` and `otelHeadersHelper`. They also lose `hooks`
+  unless `claude_hooks: true`.
+- **Generated:** `.gitconfig` holds only the identity. The host's own `.gitconfig` is refused if listed:
+  it can carry credential helpers, URL rewrites with tokens, hooks paths, fsmonitor
+  commands and signing keys. Commits are signed outside the sandbox.
+
+### Secrets
+`env_passthrough` lists variable **names**:
+- msbx reads the values from the shell running `msbx` when a session opens (`msbx`,
+  `shell`, `exec`) and adds them to that session's environment;
+- they never go into the config, the profile or a disk;
+- the test scans the guest's disks for the value and finds none.
+
+For Claude Code, run `claude setup-token` on your own machine and pass the result as
+`CLAUDE_CODE_OAUTH_TOKEN`. The guest only talks to `api.anthropic.com`, which every
+preset allows.
+
+The agent can read its own token, but it can only send it to allowed hosts. The planned
+host-side credential injection (the spec's later MITM phase) would remove even that.
+
+### Claude Code state
+- `CLAUDE_CONFIG_DIR=/var/cache/msbx/claude`, mode 0700, on the cache disk:
+  - sessions (`projects/`), history and todos survive `msbx stop` and `msbx rm`;
+  - `msbx cache-disk clean` leaves them alone unless `--subdir claude` is given;
+  - `rm --purge` and `cache-disk reset` delete them.
+  - The workspace has the same path in the guest as on the host, so Claude's per-project
+    session folders match across VMs.
+- **Managed config is reset at every start:**
+  - `settings.json`, `settings.local.json`, `CLAUDE.md`, `skills`, `commands`, `agents`,
+    `hooks`, `plugins` and `output-styles` are removed, then reinstalled from the profile;
+  - files the previous profile put in the home directory, tracked in a manifest, are removed too.
+
+  Anything the agent planted there (a hook, a skill, a plugin) does not outlive the VM run.
+  Sessions are not managed.
+- **CLAUDE.md:** the user's own CLAUDE.md, followed by the sandbox instructions (or the
+  sandbox instructions alone), so Claude Code always learns it is in msbx.
+- **Installing and exporting run as the guest user**, in a child of the init
+  (`/proc/self/exe home-install|claude-export`), never as root: a symlink the agent planted
+  in its home cannot turn the install into a root write, or the export into a root read.
+  Files are created `O_EXCL|O_NOFOLLOW` after removing whatever was at the path.
+
+### Export
+`msbx claude export DIR` copies `projects/**/*.jsonl` to the host, for reading and archiving:
+- symlinks are skipped, never followed, and only regular files are taken;
+- the host treats the tar as untrusted: only `projects/*.jsonl` entries are kept, extraction
+  is confined to DIR through `os.Root`, and files are written 0600;
+- **do not resume those transcripts with Claude Code on the host.** They were written
+  inside the sandbox, and a compromised agent could have shaped them, a prompt-injection
+  path out of the VM.
+
+### Not covered
+- `msbx run --once` VMs get no profile: they have no session agent.
+- Sharing one Claude state across workspaces is deliberately not offered. Whatever one VM's
+  agent installed would load in every other VM.
+
+### Tested (`test/home.sh`, 25 checks, throwaway HOME)
+- refusals and sanitizing, and that the guest holds identity-only git;
+- the merged CLAUDE.md, the copied skills and an executable script;
+- the token reaching the session but no guest disk;
+- sessions surviving `rm`;
+- tampering (settings, hooks, skill, a profile file, `.gitconfig`) reset at the next start,
+  with sessions kept;
+- `home sync`;
+- export (transcripts only, a planted symlink and other files not exported);
+- the clean rules;
+- the host home byte-for-byte unchanged, and `home:` refused in a workspace file.

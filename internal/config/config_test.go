@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -121,5 +122,38 @@ func TestRegistries(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("registries:\n  cooldown:\n    packages:\n      lodash: 0\n"), 0o644))
 	if _, err := Load(Host{CPUs: 4, MemMiB: 8192}, ws, nil); err == nil {
 		t.Fatal("non-PURL package key accepted")
+	}
+}
+
+func TestHomeOnlyInUserConfig(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("home:\n  files: [\"~/.ssh\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(Host{CPUs: 2, MemMiB: 8192}, ws, nil); err == nil || !strings.Contains(err.Error(), "only accepted in") {
+		t.Fatalf("home: in a workspace file must be refused, got %v", err)
+	}
+	os.Remove(filepath.Join(ws, ".msbx.yaml"))
+	if err := os.MkdirAll(filepath.Join(xdg, "msbx"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	user := "home:\n  git_identity: false\n  files: [\"~/.claude/CLAUDE.md\"]\n  env_passthrough: [CLAUDE_CODE_OAUTH_TOKEN]\n"
+	if err := os.WriteFile(filepath.Join(xdg, "msbx", "config.yaml"), []byte(user), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(Host{CPUs: 2, MemMiB: 8192}, ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Home.GitIdentity || len(c.Home.Files) != 1 || c.Home.EnvPassthrough[0] != "CLAUDE_CODE_OAUTH_TOKEN" || !c.Home.ClaudeState {
+		t.Errorf("home: %+v", c.Home)
+	}
+	for _, bad := range []string{"home:\n  files: [\"/etc/passwd\"]\n", "home:\n  files: [\"~/../x\"]\n", "home:\n  env_passthrough: [\"A=B\"]\n"} {
+		_ = os.WriteFile(filepath.Join(xdg, "msbx", "config.yaml"), []byte(bad), 0o644)
+		if _, err := Load(Host{CPUs: 2, MemMiB: 8192}, ws, nil); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 }

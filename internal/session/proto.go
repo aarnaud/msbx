@@ -49,6 +49,13 @@ const (
 	OpTrim       = "trim"        // fstrim every read-write disk now
 	OpCacheClean = "cache-clean" // empty cache-disk subdirectories (Subdirs; all if empty), then trim
 	OpGrowFS     = "growfs"      // grow the ext4 on disk Name to its (resized) device
+	// OpHomeSync: the host's home profile, a tar streamed as Stdin frames
+	// after the agent's first OK (an empty frame ends it); the agent answers
+	// again once it is installed.
+	OpHomeSync = "home-sync"
+	// OpClaudeExport: Claude Code session transcripts (projects/**.jsonl)
+	// as a tar in Stdout frames, then an Exit frame.
+	OpClaudeExport = "claude-export"
 )
 
 // TrimResult: one filesystem trimmed.
@@ -86,6 +93,8 @@ type Request struct {
 	UnixNanos int64 `json:"unix_nanos,omitempty"`
 	// Subdirs for cache-clean.
 	Subdirs []string `json:"subdirs,omitempty"`
+	// Bytes: size of the upload that follows (home-sync).
+	Bytes int64 `json:"bytes,omitempty"`
 }
 
 type Info struct {

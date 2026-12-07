@@ -164,6 +164,10 @@ func (a *agent) handle(f *os.File) {
 			return
 		}
 		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true})
+	case session.OpHomeSync:
+		a.handleHomeSync(conn, &req)
+	case session.OpClaudeExport:
+		a.handleClaudeExport(conn)
 	case session.OpDisks:
 		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Disks: diskUsage()})
 	case session.OpTrim:

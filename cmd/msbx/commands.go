@@ -87,7 +87,7 @@ func attachMain(ctx context.Context, cf *commonFlags, shell bool) (int, error) {
 	}
 	fmt.Fprintf(os.Stderr, "msbx: %s: %s (Ctrl-] d to detach)\r\n", e.ws, what)
 	t0 := time.Now()
-	code, err := e.attach(cl, session.Request{Op: session.OpOpen, Name: mainSession, Argv: argv, TTY: true, Cwd: e.cwd, Env: termEnv()})
+	code, err := e.attach(cl, session.Request{Op: session.OpOpen, Name: mainSession, Argv: argv, TTY: true, Cwd: e.cwd, Env: e.sessionEnv()})
 	if err == nil && len(argv) > 0 && time.Since(t0) < 3*time.Second {
 		fmt.Fprintf(os.Stderr, "msbx: the image's command (%s) exited with code %d right away; `msbx shell` opens a shell in the VM\n", what, code)
 	}
@@ -128,7 +128,7 @@ func cmdShell(ctx context.Context, args []string) (int, error) {
 		return 1, err
 	}
 	e.applyForwards()
-	return e.attach(client.New(e.sessionSock()), session.Request{Op: session.OpOpen, TTY: true, Cwd: e.cwd, Env: termEnv()})
+	return e.attach(client.New(e.sessionSock()), session.Request{Op: session.OpOpen, TTY: true, Cwd: e.cwd, Env: e.sessionEnv()})
 }
 
 // cmdExec: `msbx exec [-t|-T] -- cmd...`; exit code of cmd.
@@ -163,7 +163,7 @@ func execIn(ctx context.Context, cf *commonFlags, argv []string, forceTTY, noTTY
 	if noTTY {
 		tty = false
 	}
-	return interact(client.New(e.sessionSock()), session.Request{Op: session.OpOpen, Argv: argv, TTY: tty, Cwd: e.cwd, Env: termEnv()})
+	return interact(client.New(e.sessionSock()), session.Request{Op: session.OpOpen, Argv: argv, TTY: tty, Cwd: e.cwd, Env: e.sessionEnv()})
 }
 
 func interact(cl *client.Client, req session.Request) (int, error) {

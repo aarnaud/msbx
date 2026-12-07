@@ -1,0 +1,388 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"msbx/internal/homeprofile"
+	"msbx/internal/proto"
+	"msbx/internal/session"
+)
+
+// The host's home profile (internal/homeprofile) and Claude Code state.
+//
+// Claude Code's config dir is on the cache disk (/var/cache/msbx/claude,
+// CLAUDE_CONFIG_DIR) when there is one: sessions survive msbx rm. At every
+// start the host sends the profile; the managed part of the Claude dir
+// (settings, hooks, skills, plugins...) is removed and replaced from it,
+// so whatever the agent changed there does not outlive the VM run. Nothing
+// goes back to the host except an explicit `msbx claude export` of the
+// transcripts.
+//
+// Installing and exporting run in a child process as the guest user, never
+// as root: a symlink the agent planted in its home cannot turn the install
+// into a root write elsewhere, nor the export into a root read.
+
+const (
+	claudeCacheDir = CacheMount + "/claude"
+	agentsMD       = "/etc/msbx/AGENTS.md"
+	manifestName   = ".msbx-home-manifest"
+)
+
+// claudeDir: where the guest's Claude Code keeps its config and sessions.
+func claudeDir(cfg *proto.GuestConfig, home string) string {
+	if cacheReady && cfg.ClaudeState {
+		return claudeCacheDir
+	}
+	return filepath.Join(home, ".claude")
+}
+
+func guestHome(cfg *proto.GuestConfig) string { return envGet(buildEnv(cfg), "HOME") }
+
+// selfExe: this binary (the boot disk is unreachable by path after
+// switch_root; /proc/self/exe still is).
+const selfExe = "/proc/self/exe"
+
+// runAsUser runs this binary in a child mode as the guest user, stdin from
+// in (may be nil), stdout to out (may be nil); returns stderr on failure.
+func runAsUser(cfg *proto.GuestConfig, args []string, in io.Reader, out io.Writer) error {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	_, waitCh, err := reap.spawn(selfExe, append([]string{"msbx-init"}, args...), &syscall.ProcAttr{
+		Dir:   "/",
+		Env:   []string{"PATH=" + defaultPath},
+		Files: []uintptr{inR.Fd(), outW.Fd(), errW.Fd()},
+		Sys: &syscall.SysProcAttr{
+			Setsid:     true,
+			Credential: &syscall.Credential{Uid: cfg.UID, Gid: cfg.GID, Groups: []uint32{}},
+		},
+	})
+	inR.Close()
+	outW.Close()
+	errW.Close()
+	if err != nil {
+		inW.Close()
+		outR.Close()
+		errR.Close()
+		return err
+	}
+	go func() {
+		if in != nil {
+			_, _ = io.Copy(inW, in)
+		}
+		inW.Close()
+	}()
+	var stderr bytes.Buffer
+	done := make(chan struct{})
+	go func() { _, _ = io.Copy(&stderr, io.LimitReader(errR, 64<<10)); errR.Close(); close(done) }()
+	if out != nil {
+		_, _ = io.Copy(out, outR)
+	} else {
+		_, _ = io.Copy(io.Discard, outR)
+	}
+	outR.Close()
+	<-done
+	if code := exitCode(<-waitCh); code != 0 {
+		return fmt.Errorf("%s (exit %d)", strings.TrimSpace(stderr.String()), code)
+	}
+	return nil
+}
+
+// handleHomeSync: OpHomeSync on the session agent.
+func (a *agent) handleHomeSync(conn *session.Conn, req *session.Request) {
+	if req.Bytes < 0 || req.Bytes > homeprofile.MaxTotal+(4<<20) {
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{Error: "profile too large"})
+		return
+	}
+	if err := conn.WriteJSON(session.FrameCtrl, session.Response{OK: true}); err != nil {
+		return
+	}
+	var buf bytes.Buffer
+	for {
+		typ, p, err := conn.ReadFrame()
+		if err != nil {
+			return
+		}
+		if typ != session.FrameStdin {
+			continue
+		}
+		if len(p) == 0 {
+			break
+		}
+		if int64(buf.Len()+len(p)) > req.Bytes {
+			_ = conn.WriteJSON(session.FrameCtrl, session.Response{Error: "more data than announced"})
+			return
+		}
+		buf.Write(p)
+	}
+	home := guestHome(a.cfg)
+	cd := claudeDir(a.cfg, home)
+	if home == "" || home == "/" {
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{Error: "the guest user has no home directory"})
+		return
+	}
+	_ = mkdirOwned(home, int(a.cfg.UID), int(a.cfg.GID))
+	err := runAsUser(a.cfg, []string{"home-install", "--home", home, "--claude", cd}, &buf, nil)
+	if err != nil {
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{Error: "home install: " + err.Error()})
+		return
+	}
+	_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Bytes: uint64(buf.Len())})
+}
+
+// handleClaudeExport: OpClaudeExport, a tar of the transcripts.
+func (a *agent) handleClaudeExport(conn *session.Conn) {
+	cd := claudeDir(a.cfg, guestHome(a.cfg))
+	if err := conn.WriteJSON(session.FrameCtrl, session.Response{OK: true}); err != nil {
+		return
+	}
+	w := &frameWriter{conn: conn}
+	err := runAsUser(a.cfg, []string{"claude-export", "--claude", cd}, nil, w)
+	code := 0
+	if err != nil {
+		code = 1
+		_ = conn.WriteFrame(session.FrameStderr, []byte(err.Error()))
+	}
+	b, _ := json.Marshal(session.Exit{Code: code})
+	_ = conn.WriteFrame(session.FrameExit, b)
+}
+
+type frameWriter struct{ conn *session.Conn }
+
+func (f *frameWriter) Write(p []byte) (int, error) {
+	n := 0
+	for len(p) > 0 {
+		c := len(p)
+		if c > 256<<10 {
+			c = 256 << 10
+		}
+		if err := f.conn.WriteFrame(session.FrameStdout, p[:c]); err != nil {
+			return n, err
+		}
+		n += c
+		p = p[c:]
+	}
+	return n, nil
+}
+
+// ---- child modes (run as the guest user) ----
+
+func childFlags(args []string) map[string]string {
+	m := map[string]string{}
+	for i := 0; i+1 < len(args); i += 2 {
+		m[strings.TrimPrefix(args[i], "--")] = args[i+1]
+	}
+	return m
+}
+
+// homeInstall: reset the managed config, install the profile from stdin.
+func homeInstall(args []string) error {
+	f := childFlags(args)
+	home, cd := f["home"], f["claude"]
+	if !filepath.IsAbs(home) || !filepath.IsAbs(cd) {
+		return errors.New("bad arguments")
+	}
+	unix.Umask(0o022)
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, homeprofile.MaxTotal+(4<<20)))
+	if err != nil {
+		return err
+	}
+	type entry struct {
+		dst  string
+		mode os.FileMode
+		data []byte
+		dir  bool
+	}
+	var ents []entry
+	tr := tar.NewReader(bytes.NewReader(data))
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		name := path.Clean(h.Name)
+		if name != h.Name && name+"/" != h.Name || strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
+			return fmt.Errorf("bad entry %q", h.Name)
+		}
+		var dst string
+		switch {
+		case name == "claude":
+			dst = cd
+		case strings.HasPrefix(name, "claude/"):
+			dst = filepath.Join(cd, strings.TrimPrefix(name, "claude/"))
+		case strings.HasPrefix(name, "home/"):
+			dst = filepath.Join(home, strings.TrimPrefix(name, "home/"))
+		default:
+			return fmt.Errorf("bad entry %q", h.Name)
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			ents = append(ents, entry{dst: dst, dir: true})
+		case tar.TypeReg:
+			b, err := io.ReadAll(io.LimitReader(tr, homeprofile.MaxFile+1))
+			if err != nil {
+				return err
+			}
+			mode := os.FileMode(0o644)
+			if h.Mode&0o111 != 0 {
+				mode = 0o755
+			}
+			ents = append(ents, entry{dst: dst, mode: mode, data: b})
+		default:
+			return fmt.Errorf("bad entry type in %q", h.Name)
+		}
+	}
+	if err := os.MkdirAll(cd, 0o700); err != nil {
+		return err
+	}
+	// Reset: the managed Claude config, and the files a previous profile
+	// put in the home directory.
+	for _, m := range homeprofile.ManagedClaude {
+		if err := os.RemoveAll(filepath.Join(cd, m)); err != nil {
+			return err
+		}
+	}
+	manifest := filepath.Join(cd, manifestName)
+	if b, err := os.ReadFile(manifest); err == nil {
+		for _, rel := range strings.Split(string(b), "\n") {
+			if rel != "" && !strings.Contains(rel, "..") && !strings.HasPrefix(rel, "/") {
+				_ = os.Remove(filepath.Join(home, rel))
+			}
+		}
+	}
+	var installed []string
+	hasClaudeMD := false
+	for _, e := range ents {
+		if e.dir {
+			if err := os.MkdirAll(e.dst, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(e.dst), 0o755); err != nil {
+			return err
+		}
+		_ = os.Remove(e.dst) // whatever is there (a symlink included) is replaced, not followed
+		fh, err := os.OpenFile(e.dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY|unix.O_NOFOLLOW, e.mode)
+		if err != nil {
+			return err
+		}
+		_, werr := fh.Write(e.data)
+		cerr := fh.Close()
+		if werr != nil || cerr != nil {
+			return errors.Join(werr, cerr)
+		}
+		if rel, err := filepath.Rel(home, e.dst); err == nil && !strings.HasPrefix(rel, "..") && !strings.HasPrefix(e.dst, cd+"/") {
+			installed = append(installed, rel)
+		}
+		if e.dst == filepath.Join(cd, "CLAUDE.md") {
+			hasClaudeMD = true
+		}
+	}
+	// The sandbox instructions always reach Claude Code: after the user's
+	// own CLAUDE.md, or as the whole file.
+	if sb, err := os.ReadFile(agentsMD); err == nil {
+		cm := filepath.Join(cd, "CLAUDE.md")
+		if hasClaudeMD {
+			fh, err := os.OpenFile(cm, os.O_APPEND|os.O_WRONLY|unix.O_NOFOLLOW, 0)
+			if err != nil {
+				return err
+			}
+			_, _ = fh.Write(append([]byte("\n\n---\n\n"), sb...))
+			fh.Close()
+		} else {
+			_ = os.Symlink(agentsMD, cm)
+		}
+	}
+	return os.WriteFile(manifest, []byte(strings.Join(installed, "\n")+"\n"), 0o600)
+}
+
+// claudeExport: projects/**/*.jsonl as a tar on stdout. Regular files only;
+// symlinks are skipped, never followed.
+func claudeExport(args []string) error {
+	cd := childFlags(args)["claude"]
+	root := filepath.Join(cd, "projects")
+	tw := tar.NewWriter(os.Stdout)
+	var total int64
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 || d.IsDir() || !strings.HasSuffix(p, ".jsonl") {
+			return nil
+		}
+		fh, err := os.OpenFile(p, os.O_RDONLY|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			return nil
+		}
+		defer fh.Close()
+		st, err := fh.Stat()
+		if err != nil || !st.Mode().IsRegular() {
+			return nil
+		}
+		if total += st.Size(); total > 1<<30 {
+			return errors.New("more than 1 GiB of transcripts")
+		}
+		rel, _ := filepath.Rel(cd, p)
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: filepath.ToSlash(rel), Mode: 0o600, Size: st.Size(), ModTime: st.ModTime()}); err != nil {
+			return err
+		}
+		_, err = io.CopyN(tw, fh, st.Size())
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return tw.Close()
+}
+
+// childMain: the init binary started in a child mode. Returns false if
+// args are not a child mode.
+func childMain() bool {
+	if len(os.Args) < 2 {
+		return false
+	}
+	var err error
+	switch os.Args[1] {
+	case "home-install":
+		err = homeInstall(os.Args[2:])
+	case "claude-export":
+		err = claudeExport(os.Args[2:])
+	default:
+		return false
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+	return true
+}

@@ -83,8 +83,11 @@ type GuestConfig struct {
 
 	// Workspace: absolute path, identical to the host path, where the virtiofs
 	// share with tag WorkspaceTag is mounted (nodev,nosuid). Empty: none.
-	Workspace         string `json:"workspace,omitempty"`
-	WorkspaceReadOnly bool   `json:"workspace_ro,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	// ClaudeState: Claude Code's config dir on the cache disk
+	// (CLAUDE_CONFIG_DIR=/var/cache/msbx/claude), so sessions survive msbx rm.
+	ClaudeState       bool `json:"claude_state,omitempty"`
+	WorkspaceReadOnly bool `json:"workspace_ro,omitempty"`
 
 	// AgentsMD: instructions for coding agents, written to
 	// /etc/msbx/AGENTS.md and linked from the guest user's home.

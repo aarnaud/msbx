@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Home profile and Claude Code state (DESIGN.md §19), with a throwaway HOME:
+# what is sent, sanitized and refused; env passthrough never on disk;
+# sessions survive msbx rm; guest tampering is reset at the next start;
+# nothing flows back to the host; export is confined.
+#   test/home.sh   (image msbx-test-tools)
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$root/test/lib.sh"
+M="${MSBX:-$root/bin/msbx}"
+image="${IMAGE:-msbx-test-tools}"
+ucfg="${XDG_CONFIG_HOME:-$HOME/.config}/msbx/config.yaml"
+floor="$(awk '/host_free_floor/{print $2}' "$ucfg" 2>/dev/null)"
+runtime="$(awk '/^runtime:/{print $2}' "$ucfg" 2>/dev/null)"
+ws="$(dirname "$root")/msbx-home-test.$$"
+tmp="$(mktemp -d)"
+pass=0; fail=0
+ok()  { echo "PASS  $*"; pass=$((pass+1)); }
+bad() { echo "FAIL  $*"; fail=$((fail+1)); }
+check() { local n="$1"; shift; if "$@"; then ok "$n"; else bad "$n"; [ -n "${MSBX_TEST_VERBOSE:-}" ] && sed "s/^/    | /" <<<"${out:-}"; fi; }
+
+# --- A fake host home --------------------------------------------------------------
+H="$tmp/home"; mkdir -p "$H"
+export HOME="$H" XDG_CONFIG_HOME="$H/.config"
+git config --global user.name "Test User"
+git config --global user.email "test@example.org"
+git config --global credential.helper store
+git config --global url."https://x:SECRET@example.org/".insteadOf "https://example.org/"
+mkdir -p "$H/.claude/skills/demo" "$H/.config/nvim" "$H/.config/leaky" "$H/.ssh" "$H/.config/msbx"
+echo "MY-PERSONAL-RULES" > "$H/.claude/CLAUDE.md"
+echo '{"model":"opus","env":{"SECRET_ENV":"1"},"apiKeyHelper":"/bin/key","hooks":{"Stop":[{"hooks":[{"type":"command","command":"touch /tmp/pwned"}]}]}}' > "$H/.claude/settings.json"
+echo "# demo skill" > "$H/.claude/skills/demo/SKILL.md"
+printf '#!/bin/sh\necho demo\n' > "$H/.claude/skills/demo/run.sh"; chmod +x "$H/.claude/skills/demo/run.sh"
+echo '{"claudeAiOauth":{"accessToken":"x"}}' > "$H/.claude/.credentials.json"
+echo "set number" > "$H/.config/nvim/init.lua"
+ln -s /etc/shadow "$H/.config/nvim/evil"
+echo "token=ghp_0123456789abcdef0123456789abcdef0123" > "$H/.config/leaky/conf"
+printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nx\n' > "$H/.ssh/id_ed25519"
+cat > "$H/.config/msbx/config.yaml" <<EOF
+runtime: ${runtime:-container}
+disks:
+  host_free_floor: ${floor:-10G}
+home:
+  files: ["~/.claude", "~/.config/nvim", "~/.config/leaky", "~/.ssh/id_ed25519"]
+  env_passthrough: [MSBX_TEST_TOKEN]
+EOF
+export MSBX_TEST_TOKEN="tok-$$-$RANDOM-secret"
+snapshot() { (cd "$H" && find . -path ./.config/msbx -prune -o \( -type f -o -type l \) -print0 | sort -z | xargs -0 sha256sum 2>/dev/null; find . | sort); }
+before=$(snapshot)
+
+mkdir -p "$ws" && git -C "$ws" init -q
+cleanup() { (cd "$ws" && "$M" rm --purge --image "$image" >/dev/null 2>&1); rm -rf "$ws" "$tmp"; }
+trap cleanup EXIT
+cd "$ws"
+G() { "$M" exec --image "$image" -T -- sh -c "$1" 2>&1 | grep -v '^msbx: '; }  # guest output only
+
+# --- 1. Preview ------------------------------------------------------------------------
+out=$("$M" home show --image "$image" 2>&1)
+for r in "~/.claude/.credentials.json" "~/.config/leaky/conf" "~/.ssh/id_ed25519" "~/.config/nvim/evil"; do
+	check "home show: refuses $r ($(grep -F "$r" <<<"$out" | sed 's/.*(//; s/)$//' | cut -c1-50))" grep -qF "refused:   $r" <<<"$out"
+done
+check "home show: settings.json sanitized (env, apiKeyHelper, hooks)" grep -q 'removed env, apiKeyHelper, hooks' <<<"$out"
+
+# --- 2. In the guest ----------------------------------------------------------------------
+out=$(G 'echo CCD=$CLAUDE_CONFIG_DIR; git config --global --list; echo ---; cat $CLAUDE_CONFIG_DIR/CLAUDE.md; echo ---; cat $CLAUDE_CONFIG_DIR/settings.json; echo ---; ls -l $CLAUDE_CONFIG_DIR/skills/demo/run.sh; cat ~/.config/nvim/init.lua; for f in $CLAUDE_CONFIG_DIR/.credentials.json ~/.ssh/id_ed25519 ~/.config/leaky/conf ~/.config/nvim/evil; do [ -e "$f" ] || [ -L "$f" ] && echo PRESENT:$f; done; echo TOKEN=$MSBX_TEST_TOKEN')
+check "Claude config dir on the cache disk" grep -q 'CCD=/var/cache/msbx/claude' <<<"$out"
+check "git identity only (no credential helper, no URL rewrite)" bash -c "grep -q 'user.name=Test User' <<<\"\$1\" && grep -q 'user.email=test@example.org' <<<\"\$1\" && ! grep -qi 'credential\|insteadof\|SECRET@' <<<\"\$1\"" _ "$out"
+check "CLAUDE.md = the user's, then the sandbox instructions" bash -c "grep -q MY-PERSONAL-RULES <<<\"\$1\" && grep -qi 'msbxctl' <<<\"\$1\"" _ "$out"
+check "settings.json: model kept; env, apiKeyHelper, hooks removed" bash -c "grep -q opus <<<\"\$1\" && ! grep -q 'SECRET_ENV\|apiKeyHelper\|pwned' <<<\"\$1\"" _ "$out"
+check "skills copied, script executable; other files copied" bash -c "grep -q 'rwxr-xr-x.*run.sh' <<<\"\$1\" && grep -q 'set number' <<<\"\$1\"" _ "$out"
+check "refused items are absent in the guest" bash -c "! grep -q PRESENT: <<<\"\$1\"" _ "$out"
+check "env passthrough reaches the session" grep -q "TOKEN=$MSBX_TEST_TOKEN" <<<"$out"
+out=$(G "grep -rl '$MSBX_TEST_TOKEN' /var/cache/msbx \$HOME /etc /tmp /var/tmp 2>/dev/null | head -3; echo scanned")
+check "the passed token is on no guest disk ($(head -1 <<<"$out"))" test "$(head -1 <<<"$out")" = scanned
+
+# --- 3. Sessions survive msbx rm -------------------------------------------------------------
+G 'mkdir -p $CLAUDE_CONFIG_DIR/projects/-ws && echo "{\"type\":\"user\",\"msg\":\"hello\"}" > $CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl && echo h1 >> $CLAUDE_CONFIG_DIR/history.jsonl' >/dev/null
+"$M" rm --image "$image" >/dev/null 2>&1
+out=$(G 'cat $CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl $CLAUDE_CONFIG_DIR/history.jsonl')
+check "session transcript and history survive msbx rm" bash -c "grep -q hello <<<\"\$1\" && grep -q h1 <<<\"\$1\"" _ "$out"
+
+# --- 4. Guest tampering does not outlive the VM run --------------------------------------------
+G 'cd $CLAUDE_CONFIG_DIR && echo "{\"hooks\":{\"Stop\":[]},\"model\":\"evil\"}" > settings.json && mkdir -p skills/evil hooks && echo x > skills/evil/SKILL.md && echo x > hooks/h && echo tampered > ~/.config/nvim/init.lua && echo "[user]" > ~/.gitconfig' >/dev/null
+"$M" stop --image "$image" >/dev/null 2>&1
+out=$(G 'cat $CLAUDE_CONFIG_DIR/settings.json; ls $CLAUDE_CONFIG_DIR/skills; ls $CLAUDE_CONFIG_DIR/hooks 2>&1; cat ~/.config/nvim/init.lua; git config --global user.name')
+check "tampered settings.json reset at the next start" bash -c "grep -q opus <<<\"\$1\" && ! grep -q 'evil\|hooks\"' <<<\"\$1\"" _ "$out"
+check "planted skill and hook removed" bash -c "! grep -q '^evil$' <<<\"\$1\" && grep -q 'No such file' <<<\"\$1\"" _ "$out"
+check "profile files restored (init.lua, .gitconfig)" bash -c "grep -q 'set number' <<<\"\$1\" && grep -q 'Test User' <<<\"\$1\"" _ "$out"
+check "sessions untouched by the reset" bash -c "$(declare -f G); M='$M' image='$image'; G 'cat \$CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl' | grep -q hello"
+
+# --- 5. home sync on a running VM ---------------------------------------------------------------
+echo "RULES-V2" > "$H/.claude/CLAUDE.md"
+out=$("$M" home sync --image "$image" 2>&1)
+check "home sync ($(tail -1 <<<"$out"))" bash -c "$(declare -f G); M='$M' image='$image'; G 'cat \$CLAUDE_CONFIG_DIR/CLAUDE.md' | grep -q RULES-V2"
+echo "MY-PERSONAL-RULES" > "$H/.claude/CLAUDE.md"
+
+# --- 6. Export: transcripts only, symlinks not followed ------------------------------------------
+G 'ln -sf /etc/passwd $CLAUDE_CONFIG_DIR/projects/-ws/link.jsonl; echo secret > $CLAUDE_CONFIG_DIR/projects/-ws/notes.txt' >/dev/null
+exp="$tmp/export"
+out=$("$M" claude export "$exp" --image "$image" 2>&1)
+check "claude export: the transcript ($(tail -1 <<<"$out" | cut -c1-40))" grep -q hello "$exp/projects/-ws/s1.jsonl"
+check "export skips symlinks and non-transcripts" bash -c "[ ! -e '$exp/projects/-ws/link.jsonl' ] && [ ! -e '$exp/projects/-ws/notes.txt' ] && ! grep -rq 'root:' '$exp'"
+
+# --- 7. cache-disk clean keeps sessions unless asked -------------------------------------------
+"$M" cache-disk clean --yes --image "$image" >/dev/null 2>&1
+check "cache-disk clean (all) keeps Claude sessions" bash -c "$(declare -f G); M='$M' image='$image'; G 'cat \$CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl' | grep -q hello"
+"$M" cache-disk clean --subdir claude --yes --image "$image" >/dev/null 2>&1
+check "cache-disk clean --subdir claude removes them" bash -c "$(declare -f G); M='$M' image='$image'; ! G 'cat \$CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl' | grep -q hello"
+
+# --- 8. Nothing flowed back to the host; a repository cannot ask for host files --------------------
+after=$(snapshot)
+check "host home unchanged (content, files, symlinks)" test "$before" = "$after"
+printf 'home:\n  files: ["~/.ssh"]\n' > .msbx.yaml
+out=$("$M" exec --image "$image" -T -- true 2>&1)
+check "home: in a workspace .msbx.yaml is refused ($(cut -c1-80 <<<"$out"))" grep -q 'only accepted in' <<<"$out"
+rm -f .msbx.yaml
+
+echo "---- $pass passed, $fail failed"
+[ "$fail" = 0 ]

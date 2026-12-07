@@ -85,9 +85,9 @@ log=$(X policy log)
 for ev in request approve deny allow; do check "audit log has '$ev'" grep -q "\"event\":\"$ev\"" <<<"$log"; done
 
 # 11. AGENTS.md in the guest, not in the workspace.
-out=$(G sh -c 'cat /etc/msbx/AGENTS.md | head -3; readlink ~/.claude/CLAUDE.md ~/AGENTS.md ~/.codex/AGENTS.md')
+out=$(G sh -c 'cat /etc/msbx/AGENTS.md | head -3; readlink "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/CLAUDE.md" ~/AGENTS.md ~/.codex/AGENTS.md')
 check "AGENTS.md generated in the guest" grep -q 'isolated microVM managed by msbx' <<<"$out"
-check "linked from ~/.claude/CLAUDE.md, ~/AGENTS.md, ~/.codex/AGENTS.md" test "$(grep -c '^/etc/msbx/AGENTS.md$' <<<"$out")" = 3
+check "linked from \$CLAUDE_CONFIG_DIR/CLAUDE.md, ~/AGENTS.md, ~/.codex/AGENTS.md" test "$(grep -c '^/etc/msbx/AGENTS.md$' <<<"$out")" = 3
 check "workspace has no AGENTS.md" test ! -e AGENTS.md
 X init --agents-file >/dev/null
 check "msbx init --agents-file writes it on request" grep -q 'msbxctl request-access' AGENTS.md
