@@ -4,12 +4,12 @@ Run an OCI/Docker image inside a disposable microVM (Cloud Hypervisor on KVM)
 to sandbox autonomous coding agents. The VM stack ships as one container image,
 `msbx-runner`; the `msbx` CLI starts one runner container per VM.
 
-> **Status: phases (a)–(i)**: boot and timings, image root disks with an
+> **Status: phases (a)–(j)**: boot and timings, image root disks with an
 > overlay, the workspace over virtiofs with uid mapping, persistent sessions,
 > port forwarding, a deny-by-default guest network with policy presets and
 > approvals, a package-registry proxy with a release-age cooldown, and
 > persistent cache / docker disks with trim and a host free-space guard.
-> Suspend/resume and host mode come next. See `docs/DESIGN.md`.
+> Suspend/resume handling is in; host mode, doctor and teardown come next. See `docs/DESIGN.md`.
 
 ## Requirements
 - Linux x86_64 with KVM (`/dev/kvm`), your user in the `kvm` group.

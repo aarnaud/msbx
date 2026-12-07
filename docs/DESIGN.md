@@ -990,3 +990,42 @@ guest npm/pip/uv/go/cargo/apt ──► 10.233.0.1:8080 (netd "front", per VM)
   may now come anywhere.
 - **`msbx rm` needs the workspace.** When the workspace directory was deleted first, its
   VM can only be removed by hand. Phase (k) teardown adds removal by ID.
+
+## 15. Suspend and resume (phase j)
+
+- **Where:** the VM's host daemon (`msbx __hostd`), which now runs for every VM.
+  It does this, not the runner, because the runner container cannot see
+  logind.
+  - It subscribes to logind `PrepareForSleep` on the system bus (godbus/dbus
+    v5, BSD-2, the standard Go D-Bus client).
+  - It holds a `delay` sleep inhibitor lock, so its `vm.pause` lands before
+    the host freezes, and releases it right after.
+  - On wake it resumes the VM, if it paused it, and takes the lock again.
+- **Fallback:** without logind, or after a missed signal, it compares
+  `CLOCK_BOOTTIME − CLOCK_MONOTONIC` every second. The difference grows by
+  exactly the time the host slept, so a jump of more than 2 s means a suspend, and the
+  daemon resumes the VM or resyncs its clock.
+- **Clock:** the runner sets the guest wall clock from the host
+  (`settime` to the guest agent, `clock_settime`) after **every** resume:
+  sleep, `msbx resume`, or the free-space guard. There is also a `sync-clock` control
+  op. A paused guest's kvm-clock stands still, so without this the guest would
+  be behind by the length of the pause.
+- **Proxy after wake:** relayed connections use TCP keepalive (30 s idle, 3
+  probes 10 s apart). A dead upstream is noticed within about a minute, and the guest
+  side is closed so clients reconnect. New connections need nothing
+  special. DNS goes to Docker's resolver at a fixed address, and Go re-reads
+  `resolv.conf` by itself.
+- **Forwards** live in the host daemon and stay up. New connections work right after resume.
+- `msbx pause` / `msbx resume`: by hand, and what the test uses.
+
+### Measured (`test/suspend.sh`, 11 checks)
+The guest clock was set 600 s behind, then the VM was paused for 2 s and resumed:
+- the resume took 33 ms, and the guest clock was 0.005 s off right after;
+- the long-running guest process kept the same pid and its output continued;
+- HTTPS to github.com through the proxy returned 200;
+- the forward served 100/100 sequential requests.
+
+**Not verified here:** the logind path and the clock-gap detector. This
+environment has no system bus and cannot actually suspend. The hostd log
+shows the fallback (`logind: no system bus ...; suspend detection by clock gap
+only`). Both need a run on a laptop.

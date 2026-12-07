@@ -28,6 +28,7 @@ Workspace VM (phases a-d):
   exec [-t|-T] -- cmd...    run a command in the workspace VM, with its exit code
   detach [--session NAME]   detach every client of a session (default: main)
   stop                      shut the workspace VM down (disks are kept)
+  pause | resume            freeze / thaw the workspace VM (resume sets the guest clock)
   rm [--purge]              stop it and delete its disks (--purge: also the cache disk)
   ls                        list msbx VMs
   forward [--bind A] [--auto-port] [--unix P] PORT|HOST:GUEST ...
@@ -109,6 +110,8 @@ func main() {
 		err = cmdInit(ctx, os.Args[2:])
 	case "cache":
 		err = cmdCache(ctx, os.Args[2:])
+	case "pause", "resume":
+		err = cmdPauseResume(ctx, os.Args[1], os.Args[2:])
 	case "disk":
 		err = cmdDisk(ctx, os.Args[2:])
 	case "cache-disk":

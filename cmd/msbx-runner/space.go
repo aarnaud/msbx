@@ -24,6 +24,7 @@ import (
 type spaceWatch struct {
 	api   *chapi.Client
 	dir   string // a directory on the disks' filesystem
+	vsock string // guest agent (clock sync after resume); set once serving
 	floor uint64 // bytes
 
 	mu     sync.Mutex
@@ -85,6 +86,14 @@ func (w *spaceWatch) run(ctx context.Context) {
 					w.paused = false
 					w.mu.Unlock()
 					logf("host free space back to %d MiB: VM resumed", free>>20)
+					w.mu.Lock()
+					vs := w.vsock
+					w.mu.Unlock()
+					if vs != "" {
+						if err := syncClock(vs); err != nil {
+							logf("clock sync after resume: %v", err)
+						}
+					}
 				}
 			}
 		}
@@ -94,6 +103,12 @@ func (w *spaceWatch) run(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+func (w *spaceWatch) setVsock(p string) {
+	w.mu.Lock()
+	w.vsock = p
+	w.mu.Unlock()
 }
 
 // state for the control socket.
@@ -150,4 +165,11 @@ func guestOp(vsock string, req session.Request, timeout time.Duration) (*session
 		return &resp, errors.New(resp.Error)
 	}
 	return &resp, nil
+}
+
+// syncClock sets the guest wall clock to the host's (the runner shares the
+// host kernel's clock). The guest agent applies it with clock_settime.
+func syncClock(vsock string) error {
+	_, err := guestOp(vsock, session.Request{Op: session.OpSetTime, UnixNanos: time.Now().UnixNano()}, 3*time.Second)
+	return err
 }

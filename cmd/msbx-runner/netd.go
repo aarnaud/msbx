@@ -279,15 +279,14 @@ func (d *netd) handleTCP(c *net.TCPConn) {
 	}
 	e.Rule = rule
 
-	up, err := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).Dial("tcp", dst.String())
+	up, err := (&net.Dialer{Timeout: 10 * time.Second, KeepAliveConfig: keepAlive}).Dial("tcp", dst.String())
 	if err != nil {
 		e.Action, e.Reason = "deny", "upstream: "+err.Error()
 		d.ev.add(e)
 		reset(c)
 		return
 	}
-	_ = c.SetKeepAlive(true)
-	_ = c.SetKeepAlivePeriod(30 * time.Second)
+	_ = c.SetKeepAliveConfig(keepAlive)
 	t0 := time.Now()
 	out, in := relayIdle(c, br, up.(*net.TCPConn), idleTO)
 	e.Action, e.BytesOut, e.BytesIn, e.DurMs = "allow", out, in, time.Since(t0).Milliseconds()
@@ -552,3 +551,9 @@ func (d *netd) serveControl(ln net.Listener) error {
 		}(c)
 	}
 }
+
+// keepAlive: after a host suspend the upstream side of a relayed connection
+// is usually dead; detect it within ~1 min (30 s idle + 3 probes 10 s apart)
+// and close the guest side cleanly so clients reconnect (Linux defaults: 9
+// probes, 75 s apart).
+var keepAlive = net.KeepAliveConfig{Enable: true, Idle: 30 * time.Second, Interval: 10 * time.Second, Count: 3}

@@ -211,6 +211,7 @@ func runHostd(args []string) error {
 		ln.Close()
 	}()
 	go h.watch()
+	go h.sleepWatch()
 	for {
 		c, err := ln.Accept()
 		if err != nil {

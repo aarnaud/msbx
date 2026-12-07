@@ -328,3 +328,27 @@ func isBoolFlag(a string) bool {
 	}
 	return false
 }
+
+// cmdPauseResume: msbx pause | resume (the host daemon does the same around
+// host sleep).
+func cmdPauseResume(ctx context.Context, op string, args []string) error {
+	cf, fs := parseWS(op, args)
+	_ = fs.Parse(args)
+	e, err := newVMEnv(ctx, cf)
+	if err != nil {
+		return err
+	}
+	defer e.close()
+	if !e.running(ctx) {
+		return errors.New("the workspace VM is not running")
+	}
+	if r, err := control(e.runDir, "status", 3*time.Second); err == nil {
+		switch {
+		case op == "pause" && r.State == "Paused":
+			return errors.New("the workspace VM is already paused")
+		case op == "resume" && r.State == "Running":
+			return errors.New("the workspace VM is already running")
+		}
+	}
+	return controlReq(e.runDir, proto.ControlRequest{Op: op}, nil)
+}

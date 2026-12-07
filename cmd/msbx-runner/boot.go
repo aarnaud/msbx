@@ -432,6 +432,9 @@ func boot(args []string) (rep bootReport) {
 		}
 		cancelReady()
 		sup = &supervisor{api: api, runDir: o.runDir, vsock: bridgeSock, timings: rep.TimingsMs, stop: stopReq, space: space}
+		if space != nil {
+			space.setVsock(bridgeSock)
+		}
 		if o.network {
 			acc, err := newAccessCtl(o.policyJSON, o.auditPath)
 			if err != nil {

@@ -26,12 +26,11 @@ import (
 // `auto_forward:` from the configuration. Called when the VM starts and on
 // attach; a port that cannot be bound is reported, never fatal.
 func (e *vmEnv) applyForwards() {
-	if len(e.cfg.Ports) == 0 && len(e.cfg.AutoForward) == 0 {
-		return
-	}
+	// The host daemon always runs: it also pauses the VM for host sleep
+	// and resyncs its clock on wake.
 	dir, err := ensureHostd(e.id, e.runDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "msbx: port forwards not applied: %v\r\n", err)
+		fmt.Fprintf(os.Stderr, "msbx: host daemon not started (forwards, suspend handling): %v\r\n", err)
 		return
 	}
 	if len(e.cfg.AutoForward) > 0 {

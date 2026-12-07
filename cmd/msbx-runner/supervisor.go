@@ -176,6 +176,17 @@ func (s *supervisor) control(c net.Conn) {
 			} else {
 				resp.OK = true
 				s.space.userResumed()
+				// A paused guest's wall clock stood still (kvm-clock): set it
+				// from the host at once (host suspend, long pauses).
+				if err := syncClock(s.vsock); err != nil {
+					fmt.Fprintf(os.Stderr, "msbx-runner: clock sync after resume: %v\n", err)
+				}
+			}
+		case "sync-clock":
+			if err := syncClock(s.vsock); err != nil {
+				resp.Error = err.Error()
+			} else {
+				resp.OK = true
 			}
 		case "resize-disk":
 			resp.Error = s.resizeDisk(ctx, req.Disk, req.SizeMiB)
