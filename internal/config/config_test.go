@@ -179,3 +179,28 @@ func TestSSHKeys(t *testing.T) {
 		t.Error("a key line with options must be refused")
 	}
 }
+
+// The documented example must stay a valid user config with the defaults.
+func TestExampleConfig(t *testing.T) {
+	b, err := os.ReadFile("../../docs/config.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	_ = os.MkdirAll(filepath.Join(xdg, "msbx"), 0o755)
+	if err := os.WriteFile(filepath.Join(xdg, "msbx", "config.yaml"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := Host{CPUs: 4, MemMiB: 16384} // so that cpus: 2 and memory: 4G are the defaults
+	got, err := Load(h, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("docs/config.example.yaml: %v", err)
+	}
+	def := Defaults(h)
+	for _, k := range Keys {
+		if got.Value(k) != def.Value(k) {
+			t.Errorf("%s: example %q, default %q", k, got.Value(k), def.Value(k))
+		}
+	}
+}

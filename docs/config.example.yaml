@@ -1,0 +1,138 @@
+# msbx configuration: every key, with its default.
+#
+# Where it goes:
+#   ~/.config/msbx/config.yaml   your user config ($XDG_CONFIG_HOME honoured)
+#   <workspace>/.msbx.yaml       per project, usually committed with it
+# Precedence: defaults < user config < .msbx.yaml < command-line flags.
+# `policy.allow` adds up across files; the other keys replace.
+# Unknown keys are errors. `msbx config show` prints the effective values
+# and where each one comes from.
+#
+# Keys marked USER CONFIG ONLY are refused in a .msbx.yaml: a repository
+# must not decide which of your files or keys reach a VM.
+#
+# Sizes: a number of MiB, or 512M, 4G, 50GiB... Durations: 12h, 3d, 1w, or 0.
+
+# --- The VM ---------------------------------------------------------------------
+
+# container: one runner container per VM (Docker; default).
+# host: the same runner without a container engine (needs `msbx host-setup`
+# once, by an administrator).
+runtime: container
+
+# vCPUs. Default: half the host's CPUs, between 1 and 4.
+cpus: 2
+
+# Guest RAM. Default: 4096 MiB, at most half the host's RAM.
+memory: 4G
+
+# The guest image (any OCI/Docker image). Default: msbx-base, built locally
+# on first use. A tag is resolved once and pinned in <workspace>/.msbx.lock.
+image: msbx-base
+
+# A disk for /var/lib/docker in the guest (docker inside the VM).
+docker: false
+
+# --- Ports (host -> guest) ---------------------------------------------------------
+
+# Forwarded every time the VM starts: "GUEST" or "HOST:GUEST", host side on
+# 127.0.0.1 (other bind addresses only with `msbx forward --bind`).
+ports: []
+#  - "3000"
+#  - "8080:80"
+
+# Forward automatically when the guest starts listening on a port in these
+# ranges (opt-in): false, or a list.
+auto_forward: false
+#  - "3000-3999"
+#  - "5173"
+
+# --- Disks (sparse files on the host) ------------------------------------------------
+
+disks:
+  upper: 50G     # overlay upper layer (writes to the image); deleted by msbx rm
+  docker: 100G   # /var/lib/docker, only with docker: true; deleted by msbx rm
+  cache: 50G     # /var/cache/msbx: build caches + Claude Code state; kept by rm, deleted by rm --purge
+  # Refuse to start, and pause running VMs, while the filesystem holding the
+  # disks has less free space than this.
+  host_free_floor: 10G
+
+# --- Network policy (the guest's outbound access) --------------------------------------
+
+policy:
+  # locked: only the model API and the registry front.
+  # balanced: plus code hosts, docs, container registries (default).
+  # open: all public TCP (still no UDP/ICMP/IPv6, no private ranges).
+  # The presets are in policies/*.yaml.
+  preset: balanced
+  # Extra rules on top of the preset: host, *.host, host:port,
+  # host:80,443, CIDR:port, [IPv6]:port. Approvals saved with
+  # `msbx approve --duration persistent` land here.
+  allow: []
+  #  - api.example.com
+  #  - "*.example.org:443"
+  #  - "203.0.113.0/24:22"
+  # Answer for names outside the policy: refused (default) or nxdomain.
+  dns_refusal: refused
+
+# --- Package registries (npm, PyPI, Go, cargo, Debian) ----------------------------------
+
+registries:
+  # Package managers in the guest go through msbx's caching proxy; direct
+  # access to the public registries is blocked. false: no proxy (and no
+  # cooldown); the registries are then reachable only if the policy allows them.
+  enabled: true
+  # Versions published more recently than this are hidden. The proxy is
+  # shared by all VMs on the host: it applies the strictest value any
+  # running VM asks for.
+  cooldown:
+    default: 3d
+    ecosystems:          # npm, pypi, go, cargo
+      npm: 7d
+    packages: {}         # per package (PURL), "0" exempts
+    #  "pkg:npm/typescript": 1d
+    #  "pkg:pypi/my-internal-tool": "0"
+  cache:
+    max_size: 20GB
+    # max_age: 30d       # evict artifacts unused for this long (default: never)
+
+# --- SSH for editors (Zed, VS Code Remote-SSH) ------------------------------------------
+
+# Run the image's sshd (if it has one) on the guest loopback, for
+# `ssh <name>.msbx` through msbx's sockets. See `msbx ssh-config`.
+ssh: true
+
+# USER CONFIG ONLY. Extra public keys allowed to log in to every VM (e.g.
+# your laptop's, when msbx runs elsewhere; see `msbx ssh-config --remote`).
+# Plain key lines only; each is restricted (no forwarding).
+ssh_keys: []
+#  - "ssh-ed25519 AAAAC3Nza... me@laptop"
+
+# --- Your home in the guest -----------------------------------------------------------
+
+# USER CONFIG ONLY. What of your home a VM gets: copied one way (host ->
+# guest) at every start; `msbx home show` previews it, `msbx home sync`
+# refreshes a running VM.
+home:
+  # Write user.name and user.email from your git config into the guest's
+  # .gitconfig (nothing else: no credential helpers, no signing keys).
+  git_identity: true
+  # Files and directories, as ~/ paths. Symlinks, secret locations (~/.ssh,
+  # ~/.aws, credential files, keys...) and files that look like they hold
+  # a token are refused. ~/.claude/... goes to the guest's Claude Code
+  # config dir; Claude settings.json is sanitized.
+  files: []
+  #  - ~/.claude/CLAUDE.md
+  #  - ~/.claude/settings.json
+  #  - ~/.claude/skills
+  #  - ~/.config/nvim
+  # Environment variables passed to sessions (msbx, shell, exec, ssh) from
+  # the shell running msbx. Names only: values are never stored.
+  env_passthrough: []
+  #  - CLAUDE_CODE_OAUTH_TOKEN      # from `claude setup-token` on your machine
+  #  - GH_TOKEN
+  # Keep "hooks" in the copied Claude settings.json (they run in the guest).
+  claude_hooks: false
+  # Claude Code state (sessions, history) on the workspace's cache disk, so
+  # it survives msbx rm. false: in the guest home (lost on rm).
+  claude_state: true

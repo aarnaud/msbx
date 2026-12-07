@@ -38,6 +38,13 @@ make runner MSBX_CARGO_REGISTRY=http://proxy:8080/cargo/ MSBX_GOPROXY=http://pro
 
 Integrity does not depend on the mirror (`Cargo.lock` and `go.sum` checksums).
 
+## Configuration
+
+[`docs/config.example.yaml`](docs/config.example.yaml) lists every key with its default
+and what it does. Put your own settings in `~/.config/msbx/config.yaml`, and per-project
+ones in `<workspace>/.msbx.yaml`. `msbx config show` prints the effective values and
+where each comes from.
+
 ## Everyday use
 
 ```sh

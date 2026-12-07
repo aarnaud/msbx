@@ -251,6 +251,7 @@ jobs:
             -o "dist/$name/msbx" ./cmd/msbx
           cp README.md "dist/$name/"
           cp docs/DESIGN.md "dist/$name/DESIGN.md"
+          cp docs/config.example.yaml "dist/$name/config.example.yaml"
           "dist/$name/msbx" version
           tar -C dist --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)

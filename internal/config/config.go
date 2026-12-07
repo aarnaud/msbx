@@ -33,7 +33,7 @@ type File struct {
 	Registries  *RegistriesFile `yaml:"registries"`
 	Home        *HomeFile       `yaml:"home"`
 	SSH         *bool           `yaml:"ssh"`      // run the image's sshd for msbx ssh-proxy (default true)
-	SSHKeys     []string        `yaml:"ssh_keys"` // extra public keys for the guests\' sshd (user config only)
+	SSHKeys     []string        `yaml:"ssh_keys"` // extra public keys for the guests' sshd (user config only)
 }
 
 // HomeFile: what of the host user's home the guests get (user config only:
