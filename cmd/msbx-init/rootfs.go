@@ -109,6 +109,12 @@ func assembleRoot() error {
 	_ = os.Remove(newRoot + "/dev/ptmx")
 	_ = os.Symlink("pts/ptmx", newRoot+"/dev/ptmx")
 
+	// msbx tools from the boot disk, refreshed every boot so they always
+	// match the runner.
+	if err := installTool("/sbin/msbxctl", newRoot+"/usr/local/bin/msbxctl"); err != nil {
+		logf("msbxctl not installed: %v", err)
+	}
+
 	// Switch root: the classic switch_root sequence (move the new root over /,
 	// chroot into it). The boot disk stays mounted underneath, unreachable.
 	if err := unix.Chdir(newRoot); err != nil {
@@ -190,4 +196,52 @@ func loopbackUp() error {
 	}
 	ifr.SetUint16(ifr.Uint16() | unix.IFF_UP)
 	return unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
+}
+
+func installTool(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp := dst + ".msbx-tmp"
+	if err := os.WriteFile(tmp, b, 0o755); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmp, 0o755)
+	return os.Rename(tmp, dst)
+}
+
+// writeAgentsMD writes /etc/msbx/AGENTS.md and links it where common agents
+// look in the user's home. Existing files there are left alone (they may be
+// the user's own). Never touches the workspace.
+func writeAgentsMD(cfg *proto.GuestConfig, home string) error {
+	if cfg.AgentsMD == "" {
+		return nil
+	}
+	if err := os.MkdirAll("/etc/msbx", 0o755); err != nil {
+		return err
+	}
+	const main = "/etc/msbx/AGENTS.md"
+	if err := os.WriteFile(main, []byte(cfg.AgentsMD), 0o644); err != nil {
+		return err
+	}
+	if home == "" || home == "/" {
+		return nil
+	}
+	for _, rel := range []string{"AGENTS.md", ".claude/CLAUDE.md", ".codex/AGENTS.md"} {
+		dst := filepath.Join(home, rel)
+		if _, err := os.Lstat(dst); err == nil {
+			continue
+		}
+		if err := mkdirOwned(filepath.Dir(dst), int(cfg.UID), int(cfg.GID)); err != nil {
+			continue
+		}
+		if err := os.Symlink(main, dst); err == nil {
+			_ = os.Lchown(dst, int(cfg.UID), int(cfg.GID))
+		}
+	}
+	return nil
 }

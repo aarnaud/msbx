@@ -26,6 +26,7 @@ func testNetd(t *testing.T, rules []string, dns map[string][]string) *netd {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = p.Spec()
 	ev, err := newEventLog(t.TempDir() + "/events.jsonl")
 	if err != nil {
 		t.Fatal(err)

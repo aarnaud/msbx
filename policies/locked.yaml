@@ -1,0 +1,9 @@
+# locked: nothing but what the agent itself needs to work.
+# Everything else is denied; add hosts with policy.allow in .msbx.yaml,
+# `msbx policy allow`, or approve an agent request (`msbx approve`).
+# The msbx registry front (package installs, phase h) is reached directly on
+# the tap and never needs a rule here.
+rules:
+  # Model API used by the agent (Claude Code). Replace or extend with
+  # policy.allow for other agents.
+  - api.anthropic.com:443

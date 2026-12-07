@@ -82,9 +82,11 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
+COPY policies ./policies
 ENV CGO_ENABLED=0
 RUN go build -trimpath -ldflags='-s -w' -o /out/msbx-runner ./cmd/msbx-runner \
- && go build -trimpath -ldflags='-s -w' -o /out/msbx-init ./cmd/msbx-init
+ && go build -trimpath -ldflags='-s -w' -o /out/msbx-init ./cmd/msbx-init \
+ && go build -trimpath -ldflags='-s -w' -o /out/msbxctl ./cmd/msbxctl
 
 # ---------------------------------------------------------------- boot disk
 # Read-only root the kernel boots from: only the init and the mount points it
@@ -98,6 +100,7 @@ RUN f=/etc/apt/sources.list.d/debian.sources; cp "$f" /tmp/debian.sources \
       e2fsprogs \
  && rm -rf /var/lib/apt/lists/* && mv /tmp/debian.sources "$f"
 COPY --from=gobuild /out/msbx-init /rootfs/sbin/msbx-init
+COPY --from=gobuild /out/msbxctl /rootfs/sbin/msbxctl
 RUN mkdir -p /rootfs/proc /rootfs/sys /rootfs/dev /rootfs/run /rootfs/tmp \
       /rootfs/mnt/lower /rootfs/mnt/upper /rootfs/mnt/root \
  && mkfs.ext4 -q -F -L msbx-boot -O ^has_journal -E root_owner=0:0 -d /rootfs /boot.ext4 16M

@@ -34,6 +34,14 @@ Workspace VM (phases a-d):
                             reach a guest TCP service from the host (loopback by default)
   forward ls | forward rm HOST_PORT|--unix P
   ports                     TCP ports listening in the guest, and their forwards
+
+Network policy (phase g):
+  requests [--all]          agent access requests, with what you need to decide
+  approve ID [--duration session|1h|persistent] [--scope sandbox|workspace]
+  deny ID
+  policy show | allow RULE [--duration 1h] [--persist] | log
+  denied [--since 10m]      recent blocked connections
+  init --agents-file        write the sandbox instructions (AGENTS.md) into the workspace
   config show               effective configuration and where each value comes from
   Common flags: --workspace DIR --image REF --cpus N --mem SIZE
 
@@ -74,6 +82,18 @@ func main() {
 		err = cmdForward(ctx, os.Args[2:])
 	case "ports":
 		err = cmdPorts(ctx, os.Args[2:])
+	case "requests":
+		err = cmdRequests(ctx, os.Args[2:])
+	case "approve":
+		err = cmdApprove(ctx, os.Args[2:], true)
+	case "deny":
+		err = cmdApprove(ctx, os.Args[2:], false)
+	case "policy":
+		err = cmdPolicy(ctx, os.Args[2:])
+	case "denied":
+		err = cmdDenied(ctx, os.Args[2:])
+	case "init":
+		err = cmdInit(ctx, os.Args[2:])
 	case "__hostd":
 		err = runHostd(os.Args[2:])
 	case "build-kernel":
@@ -150,7 +170,7 @@ func bootTest(ctx context.Context, args []string) error {
 		if err := os.MkdirAll(runDir, 0o700); err != nil {
 			return err
 		}
-		if err := os.Chmod(runDir, 0o1777); err != nil {
+		if err := os.Chmod(runDir, 0o777); err != nil {
 			return err
 		}
 		t0 := time.Now()

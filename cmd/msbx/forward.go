@@ -14,9 +14,11 @@ import (
 
 	"golang.org/x/term"
 
+	"msbx/internal/access"
 	"msbx/internal/client"
 	"msbx/internal/config"
 	"msbx/internal/fwd"
+	"msbx/internal/proto"
 	"msbx/internal/session"
 )
 
@@ -258,8 +260,21 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 func (e *vmEnv) watchPorts(out io.Writer, stop <-chan struct{}) {
 	cl := client.New(e.sessionSock())
 	seen := map[int]bool{}
+	seenReq := map[string]bool{}
 	first := true
 	for {
+		// New agent access requests: a notice, never a prompt (the user
+		// decides with msbx requests / approve / deny, in another terminal).
+		var reqs []access.Request
+		if controlReq(e.runDir, proto.ControlRequest{Op: "requests"}, &reqs) == nil {
+			for _, r := range reqs {
+				if seenReq[r.ID] {
+					continue
+				}
+				seenReq[r.ID] = true
+				fmt.Fprintf(out, "\r\n\x1b[2m[msbx] the agent asks for network access to %s (request %s); see `msbx requests`, then `msbx approve %s` or `msbx deny %s`\x1b[0m\r\n", r.Target(), r.ID, r.ID, r.ID)
+			}
+		}
 		if resp, err := cl.Call(session.Request{Op: session.OpPorts}); err == nil {
 			fwds := e.forwardsByGuestPort()
 			for _, p := range resp.Ports {

@@ -72,11 +72,18 @@ func main() {
 	}
 }
 
-func dropPrivileges() error {
+// dropPrivileges switches to uid/gid sup for good. extraGID (>= 0) is kept
+// as a supplementary group: the host-mapped group, so the supervisor can
+// write the VM's data dir (policy audit log), like the VMM opens the disks.
+func dropPrivileges(extraGID int) error {
 	if os.Getuid() != 0 {
 		return nil
 	}
-	if err := syscall.Setgroups(nil); err != nil {
+	var groups []int
+	if extraGID >= 0 {
+		groups = []int{extraGID}
+	}
+	if err := syscall.Setgroups(groups); err != nil {
 		return err
 	}
 	if err := syscall.Setgid(uidSup); err != nil {

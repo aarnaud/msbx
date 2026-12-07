@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"msbx/internal/guestports"
 	"msbx/internal/proto"
 	"msbx/internal/session"
 )
@@ -147,7 +148,7 @@ func (a *agent) handle(f *os.File) {
 	case session.OpList:
 		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Sessions: a.list()})
 	case session.OpPorts:
-		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Ports: listeningPorts()})
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Ports: guestports.List()})
 	case session.OpKick:
 		s := a.find(req.ID, req.Name)
 		if s == nil {

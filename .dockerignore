@@ -4,6 +4,7 @@
 !go.sum
 !cmd
 !internal
+!policies
 !versions.env
 !build/vmlinux
 !build/cache/virtiofsd-*.tar.gz

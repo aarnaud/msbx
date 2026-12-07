@@ -1,6 +1,6 @@
 # msbx design
 
-Status: phases (a)–(f) — runner, kernel, boot, rootfs, workspace, sessions, forwarding, filtered guest network. Sections
+Status: phases (a)–(g) — runner, kernel, boot, rootfs, workspace, sessions, forwarding, network, policy + approvals. Sections
 marked **(verified)** were checked against the pinned upstream release (help
 output and docs copied in `docs/verified/`) or by experiment; **(pending KVM)**
 means it needs a KVM-enabled host and has not been measured yet.
@@ -714,3 +714,101 @@ of `msbx`: the workspace VM with that image, main session = the image's
 ENTRYPOINT/CMD (like `docker run -it`), or a shell with `--shell`; `-- cmd`
 runs a command. It refuses to silently reuse a VM running another image. The
 one-shot remains as `run --once` (tests).
+
+## 12. Policy presets, msbxctl, approvals, AGENTS.md (phase g)
+
+### Presets (`policies/*.yaml`, embedded, reviewable)
+- `locked`: the agent's model API only (`api.anthropic.com:443`).
+- `balanced` (default): locked + AI provider APIs, code hosts (GitHub,
+  GitLab, Bitbucket, with the exact GitHub subdomains needed), container
+  registries, a few documentation sites. **No package registry**: installs
+  go through the registry front (phase h); a test asserts that pypi, npm,
+  crates and Go proxy hosts are absent.
+- `open`: any public TCP destination. Still no UDP/ICMP/IPv6, no private or
+  local addresses, and registries only through the front. `doctor` warns.
+
+Effective policy = preset → workspace-scoped approvals
+(`<data>/vms/<id>/approved-workspace.json`) → `policy.allow` (user
+config, then `.msbx.yaml`, then flags). The CLI sends it to the runner as one
+`policy.Spec`. The supervisor keeps the base plus runtime grants and pushes the
+merged result to netd on every change (`set-policy`, applied atomically, no
+VM restart). 1h grants lapse on their own (15 s resolution).
+
+### msbxctl (guest)
+Static binary on the boot disk, copied to `/usr/local/bin/msbxctl` at every
+boot (always matches the runner). It speaks to the supervisor over **vsock
+port 1027**, never the network. Commands: `policy`, `denied [--since]`,
+`request-access HOST[:PORT] --reason ... [--duration session|1h|persistent]
+[--wait ≤10m]`, `request-status ID`, `ports` (local, read-only). The
+guest-side handler has no approve, list-others or policy-change op.
+
+### Requests (the agent asks, a human decides)
+Validation at the trust boundary (`internal/access`):
+- exact host names only: no wildcards, CIDRs or brackets;
+- IP literals refused (an opt-in exists, and even then private, loopback and
+  link-local are refused);
+- `.local`, `.internal`, `.lan`, `localhost` refused;
+- strict port syntax.
+
+Reasons: ANSI/OSC escapes, control and format characters (bidi overrides)
+stripped, whitespace collapsed, ≤ 300 characters. They are still displayed
+as **UNTRUSTED** text ("decide on the host name, not on the reason": prompt
+injection). Limits: duplicates merged, ≤ 5 pending, ≤ 20 per 10 min, pending
+expires after 30 min. A request for something already allowed answers
+`already-allowed`.
+
+Host side:
+- `msbx requests` shows the target, the addresses it resolves to (from
+  netd, flagged when they would be refused as private), recent denied
+  attempts, and the reason;
+- `msbx approve ID [--duration session|1h|persistent] [--scope sandbox|workspace]`
+  and `msbx deny ID`;
+- `persistent` needs a second confirmation (type the host name, or
+  `--yes`) and edits `.msbx.yaml` **preserving comments** (yaml.Node);
+- `workspace` scope persists outside the repository, in the VM's data dir;
+- `msbx policy allow RULE [--duration 1h] [--persist]` takes host-side rules,
+  where wildcards are allowed;
+- `msbx policy show|log`, `msbx denied`.
+
+The attached terminal shows a one-line notice for each new request.
+
+Audit: JSON lines in `<data>/vms/<id>/policy-audit.jsonl` (request, approve,
+deny, allow). The supervisor writes it: it now keeps the host-mapped group
+after the privilege drop, the same group the VMM gets for the disks. The VM
+dir is setgid, so the log belongs to the user's group.
+
+### AGENTS.md
+The spec's template is filled with the workspace path, the effective
+allowed hosts (or the open description) and the cooldown. The guest init writes
+`/etc/msbx/AGENTS.md` and symlinks `~/AGENTS.md`, `~/.claude/CLAUDE.md` and
+`~/.codex/AGENTS.md` to it **unless a file already exists there**. Nothing is
+written to the workspace; `msbx init --agents-file` does that on request
+(and refuses to overwrite without `--force`).
+
+### Bugs found by the acceptance test
+- **Deadlock:** `Submit` held the store lock while calling the
+  "already allowed?" check, which reads the grants: every later request
+  hung. The check now runs before the lock; a regression test covers it.
+- **`os.Chmod` ignores raw setgid/sticky bits.** The VM dir never became
+  setgid, and the run dirs were never sticky. With the sticky bit really set,
+  `fs.protected_regular` stopped the VMM from opening the console log the runner
+  pre-creates. The run dir is now 0777 (still private through its 0700 parent;
+  the sticky bit cannot protect against the directory owner anyway). The VM dir
+  is 2770 through `syscall.Chmod`.
+
+### Tests
+`test/policy.sh`, 35 checks (rootful Docker):
+- locked denies; `msbxctl policy` and `msbxctl denied`;
+- 8 invalid request shapes refused;
+- dedupe; a reason with ANSI escapes, CRLF and an injection attempt is shown
+  sanitized and marked untrusted, with resolved addresses;
+- `msbxctl` cannot approve; still denied while pending;
+- **approval takes effect within seconds, without restarting the VM**;
+- deny reported back to the agent; pending cap;
+- persistent approval: refused without confirmation, then written with
+  comments kept;
+- host-side wildcard; audit events;
+- AGENTS.md generated and linked, not in the workspace, written by `init`;
+- the balanced preset allows the code host.
+
+The other suites still pass: network 27, forward 22, workspace 14, session 16.

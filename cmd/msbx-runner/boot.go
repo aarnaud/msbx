@@ -45,6 +45,7 @@ type bootOptions struct {
 	network     bool
 	policyJSON  string
 	nxdomain    bool
+	auditPath   string
 	guestUID    int
 	guestGID    int
 	consoleLog  string
@@ -84,8 +85,9 @@ func boot(args []string) (rep bootReport) {
 	fs.StringVar(&o.workspace, "workspace", "", "workspace dir to share over virtiofs (same path in the container and the guest)")
 	fs.BoolVar(&o.wsReadOnly, "workspace-ro", false, "share the workspace read-only")
 	fs.BoolVar(&o.network, "network", false, "give the guest the filtered network (tap + nftables + netd); needs NET_ADMIN and /dev/net/tun")
-	fs.StringVar(&o.policyJSON, "policy", "[]", "egress allow rules (JSON list of policy.Rule)")
+	fs.StringVar(&o.policyJSON, "policy", "{}", "egress policy (JSON policy.Spec)")
 	fs.BoolVar(&o.nxdomain, "nxdomain", false, "DNS: NXDOMAIN instead of REFUSED for names outside the policy")
+	fs.StringVar(&o.auditPath, "audit", "", "policy audit log (JSON lines; requests and decisions)")
 	fs.IntVar(&o.guestUID, "guest-uid", -1, "uid of the guest user (for virtiofsd uid translation)")
 	fs.IntVar(&o.guestGID, "guest-gid", -1, "gid of the guest user (for virtiofsd gid translation)")
 	fs.StringVar(&o.consoleLog, "console-log", "", "guest console log (default <run-dir>/console.log)")
@@ -270,7 +272,7 @@ func boot(args []string) (rep bootReport) {
 	}()
 
 	// All children are started: drop our own privileges for good.
-	if err := dropPrivileges(); err != nil {
+	if err := dropPrivileges(o.hostGID); err != nil {
 		return fail(fmt.Errorf("drop privileges: %w", err))
 	}
 
@@ -390,6 +392,18 @@ func boot(args []string) (rep bootReport) {
 		}
 		cancelReady()
 		sup = &supervisor{api: api, runDir: o.runDir, vsock: bridgeSock, timings: rep.TimingsMs, stop: stopReq}
+		if o.network {
+			acc, err := newAccessCtl(o.policyJSON, o.auditPath)
+			if err != nil {
+				return fail(fmt.Errorf("policy: %w", err))
+			}
+			ln, err := acc.listenGuestControl(vsockSock)
+			if err != nil {
+				return fail(fmt.Errorf("guest control: %w", err))
+			}
+			defer ln.Close()
+			sup.acc = acc
+		}
 		if err := sup.listen(); err != nil {
 			return fail(err)
 		}

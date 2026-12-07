@@ -284,7 +284,7 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return 1, err
 	}
-	_ = os.Chmod(runDir, 0o1777)
+	_ = os.Chmod(runDir, 0o777) // private through the 0700 parent; no sticky bit (see vm.go)
 	defer os.RemoveAll(runDir)
 
 	hostUID, hostGID := hostIDs(info)
@@ -297,7 +297,7 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 	if err := rt.EnsureNetwork(ctx, dockerrt.EgressNetwork); err != nil {
 		return 1, err
 	}
-	netArgs, err := runnerPolicyArgs(runCfg)
+	netArgs, err := runnerPolicyArgs(runCfg, "")
 	if err != nil {
 		return 1, err
 	}

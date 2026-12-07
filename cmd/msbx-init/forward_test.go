@@ -2,6 +2,8 @@ package main
 
 import (
 	"testing"
+
+	"msbx/internal/guestports"
 	"unsafe"
 )
 
@@ -15,14 +17,14 @@ func TestParseHexAddr(t *testing.T) {
 		"00000000000000000000000000000000:0050": {"::", 80},
 		"00000000000000000000000001000000:1F90": {"::1", 8080},
 	} {
-		a, p, ok := parseHexAddr(in)
+		a, p, ok := guestports.ParseHexAddr(in)
 		if !ok || a != want.addr || p != want.port {
-			t.Errorf("parseHexAddr(%q) = %q %d %v; want %+v", in, a, p, ok, want)
+			t.Errorf("guestports.ParseHexAddr(%q) = %q %d %v; want %+v", in, a, p, ok, want)
 		}
 	}
 	for _, in := range []string{"", "zz:0050", "0100007F", "0100007F:XYZ"} {
-		if _, _, ok := parseHexAddr(in); ok {
-			t.Errorf("parseHexAddr(%q) accepted", in)
+		if _, _, ok := guestports.ParseHexAddr(in); ok {
+			t.Errorf("guestports.ParseHexAddr(%q) accepted", in)
 		}
 	}
 }

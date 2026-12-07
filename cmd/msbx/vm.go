@@ -15,10 +15,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/moby/moby/api/types/mount"
 
+	"msbx/internal/agentsmd"
 	"msbx/internal/baseimage"
 	"msbx/internal/config"
 	"msbx/internal/dockerrt"
@@ -27,6 +29,7 @@ import (
 	"msbx/internal/policy"
 	"msbx/internal/proto"
 	"msbx/internal/workspace"
+	"msbx/policies"
 )
 
 // vmEnv is everything a workspace command needs.
@@ -237,12 +240,17 @@ func (e *vmEnv) start(ctx context.Context) error {
 	if err := os.MkdirAll(e.vmDir, 0o770); err != nil {
 		return err
 	}
-	_ = os.Chmod(e.vmDir, 0o770)
-	_ = os.RemoveAll(e.runDir) // stale sockets from a previous run
+	// setgid: files the runner creates here (audit log) get the user's group.
+	_ = syscall.Chmod(e.vmDir, 0o2770) // raw mode bits: os.Chmod drops setgid/sticky
+	_ = os.RemoveAll(e.runDir)         // stale sockets from a previous run
 	if err := os.MkdirAll(e.runDir, 0o700); err != nil {
 		return err
 	}
-	_ = os.Chmod(e.runDir, 0o1777) // private through the 0700 parent (DESIGN.md §3)
+	// 0777, private through the 0700 parent (DESIGN.md §3). No sticky bit: it
+	// cannot protect against the dir owner (the host-mapped uid, also
+	// virtiofsd's), and with fs.protected_regular it stops the VMM from
+	// opening the console log the runner pre-creates.
+	_ = os.Chmod(e.runDir, 0o777)
 
 	u, _ := user.Current()
 	name := "user"
@@ -258,6 +266,9 @@ func (e *vmEnv) start(ctx context.Context) error {
 		GID:        uint32(os.Getgid()),
 		UserName:   name,
 		Workspace:  e.ws,
+	}
+	if spec, err := effectiveSpec(e.cfg, e.vmDir); err == nil {
+		gcfg.AgentsMD = agentsmd.Render(e.ws, spec, cooldownText(e.cfg))
 	}
 	gcfgJSON, _ := json.Marshal(gcfg)
 	hostUID, hostGID := hostIDs(e.info)
@@ -380,20 +391,24 @@ func sanitizeHost(s string) string {
 }
 
 // networkArgs: the egress network exists, and the runner gets the effective
-// policy.
+// policy and the audit log path.
 func (e *vmEnv) networkArgs(ctx context.Context) ([]string, error) {
 	if err := e.rt.EnsureNetwork(ctx, dockerrt.EgressNetwork); err != nil {
 		return nil, fmt.Errorf("docker network %s: %w", dockerrt.EgressNetwork, err)
 	}
-	return runnerPolicyArgs(e.cfg)
-}
-
-func runnerPolicyArgs(cfg *config.Config) ([]string, error) {
-	rules, err := effectiveRules(cfg)
+	args, err := runnerPolicyArgs(e.cfg, e.vmDir)
 	if err != nil {
 		return nil, err
 	}
-	b, _ := json.Marshal(rules)
+	return append(args, "--audit", filepath.Join(e.vmDir, "policy-audit.jsonl")), nil
+}
+
+func runnerPolicyArgs(cfg *config.Config, vmDir string) ([]string, error) {
+	spec, err := effectiveSpec(cfg, vmDir)
+	if err != nil {
+		return nil, err
+	}
+	b, _ := json.Marshal(spec)
 	args := []string{"--network", "--policy", string(b)}
 	if cfg.DNSRefusal == "nxdomain" {
 		args = append(args, "--nxdomain")
@@ -401,22 +416,61 @@ func runnerPolicyArgs(cfg *config.Config) ([]string, error) {
 	return args, nil
 }
 
-// effectiveRules: preset rules, then the allow rules of the configuration.
-func effectiveRules(cfg *config.Config) ([]policy.Rule, error) {
-	rules, err := presetRules(cfg.Preset)
+// effectiveSpec: preset, then workspace-scoped approvals (kept in the VM's
+// data dir), then policy.allow from the configuration.
+func effectiveSpec(cfg *config.Config, vmDir string) (policy.Spec, error) {
+	rules, open, err := policies.Preset(cfg.Preset)
 	if err != nil {
-		return nil, err
+		return policy.Spec{}, err
+	}
+	if vmDir != "" {
+		rules = append(rules, readWorkspaceGrants(vmDir)...)
 	}
 	for _, a := range cfg.Allow {
 		r, err := policy.ParseRule(a)
 		if err != nil {
-			return nil, fmt.Errorf("policy.allow (%s): %w", cfg.Sources["policy.allow"], err)
+			return policy.Spec{}, fmt.Errorf("policy.allow (%s): %w", cfg.Sources["policy.allow"], err)
 		}
 		r.Source = "config"
 		rules = append(rules, r)
 	}
-	return rules, nil
+	return policy.Spec{Open: open, Rules: rules}, nil
 }
 
-// presetRules: filled in by the presets (phase g).
-func presetRules(preset string) ([]policy.Rule, error) { return nil, nil }
+const workspaceGrantsFile = "approved-workspace.json"
+
+func readWorkspaceGrants(vmDir string) []policy.Rule {
+	b, err := os.ReadFile(filepath.Join(vmDir, workspaceGrantsFile))
+	if err != nil {
+		return nil
+	}
+	var rs []policy.Rule
+	_ = json.Unmarshal(b, &rs)
+	var out []policy.Rule
+	for _, r := range rs {
+		if p, err := policy.ParseRule(r.String()); err == nil {
+			p.Source = "approved:workspace"
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func addWorkspaceGrant(vmDir string, r policy.Rule) error {
+	rs := readWorkspaceGrants(vmDir)
+	for _, x := range rs {
+		if x.String() == r.String() {
+			return nil
+		}
+	}
+	rs = append(rs, r)
+	b, _ := json.MarshalIndent(rs, "", "  ")
+	if err := os.MkdirAll(vmDir, 0o770); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(vmDir, workspaceGrantsFile), b, 0o660)
+}
+
+// cooldownText: what the agent instructions say about the registry cooldown
+// (phase h makes it configurable).
+func cooldownText(cfg *config.Config) string { return "3 days (7 days for npm)" }

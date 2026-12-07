@@ -80,6 +80,9 @@ func main() {
 	if err := mountWorkspace(cfg); err != nil {
 		fatal(host, "workspace: %v", err)
 	}
+	if err := writeAgentsMD(cfg, envGet(buildEnv(cfg), "HOME")); err != nil {
+		logf("AGENTS.md: %v", err)
+	}
 	host.event(proto.EventRootfsReady)
 
 	if cfg.Mode == "serve" {

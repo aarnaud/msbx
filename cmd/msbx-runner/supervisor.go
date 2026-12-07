@@ -30,6 +30,7 @@ type supervisor struct {
 	vsock   string
 	timings map[string]float64
 	stop    chan<- struct{}
+	acc     *accessCtl // nil without a guest network
 
 	mu  sync.Mutex
 	lns []net.Listener
@@ -131,8 +132,19 @@ func (s *supervisor) control(c net.Conn) {
 	}
 	var req proto.ControlRequest
 	resp := proto.ControlResponse{}
-	if json.Unmarshal(line, &req) != nil {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(line, &req) != nil || json.Unmarshal(line, &raw) != nil {
 		resp.Error = "bad request"
+	} else if s.acc != nil && isAccessOp(req.Op) {
+		data, _, err := s.acc.hostOp(raw, req.Op)
+		if err != nil {
+			resp.Error = err.Error()
+		} else {
+			resp.OK = true
+			resp.Data, _ = json.Marshal(data)
+		}
+	} else if isAccessOp(req.Op) {
+		resp.Error = "this VM has no network"
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -194,4 +206,12 @@ func gracefulStop(api *chapi.Client, vsock string) {
 	defer scancel()
 	logf("vm.shutdown: %v", api.Shutdown(sctx))
 	logf("vmm.shutdown: %v", api.ShutdownVMM(sctx))
+}
+
+func isAccessOp(op string) bool {
+	switch op {
+	case "requests", "approve", "deny", "allow", "policy", "denied", "resolve":
+		return true
+	}
+	return false
 }

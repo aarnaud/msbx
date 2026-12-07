@@ -53,7 +53,7 @@ type netd struct {
 func netdMain(args []string) {
 	fs := flag.NewFlagSet("netd", flag.ExitOnError)
 	tap := fs.String("tap-ip", "", "address of the tap on the runner side")
-	pol := fs.String("policy", "[]", "allow rules (JSON list of policy.Rule)")
+	pol := fs.String("policy", "{}", "policy (JSON policy.Spec)")
 	nx := fs.Bool("nxdomain", false, "answer NXDOMAIN (not REFUSED) for names outside the policy")
 	nflogFD := fs.Int("nflog-fd", -1, "NFLOG netlink socket set up by the runner")
 	readyFD := fs.Int("ready-fd", -1, "pipe to close once listening")
@@ -65,16 +65,17 @@ func netdMain(args []string) {
 		logf("--tap-ip: %v", err)
 		os.Exit(2)
 	}
-	var rules []policy.Rule
-	if err := json.Unmarshal([]byte(*pol), &rules); err != nil {
+	var spec policy.Spec
+	if err := json.Unmarshal([]byte(*pol), &spec); err != nil {
 		logf("--policy: %v", err)
 		os.Exit(2)
 	}
-	p, err := policy.New(rules)
-	if err != nil {
+	p := &policy.Policy{}
+	if err := p.Apply(spec); err != nil {
 		logf("--policy: %v", err)
 		os.Exit(2)
 	}
+	rules := spec.Rules
 	ev, err := newEventLog(filepath.Join(netDir, "events.jsonl"))
 	if err != nil {
 		logf("event log: %v", err)
@@ -457,16 +458,19 @@ func (r *rateLimiter) allow() bool {
 // ---- control socket (supervisor only) ----
 
 type netdRequest struct {
-	Op     string        `json:"op"` // denied, policy, set-policy
-	Since  time.Time     `json:"since,omitempty"`
-	Policy []policy.Rule `json:"policy,omitempty"`
+	Op     string       `json:"op"` // denied, policy, set-policy, resolve
+	Since  time.Time    `json:"since,omitempty"`
+	Policy *policy.Spec `json:"policy,omitempty"`
+	Name   string       `json:"name,omitempty"`
 }
 
 type netdResponse struct {
-	OK     bool          `json:"ok"`
-	Error  string        `json:"error,omitempty"`
-	Events []Event       `json:"events,omitempty"`
-	Policy []policy.Rule `json:"policy,omitempty"`
+	OK     bool         `json:"ok"`
+	Error  string       `json:"error,omitempty"`
+	Events []Event      `json:"events,omitempty"`
+	Policy *policy.Spec `json:"policy,omitempty"`
+	Addrs  []string     `json:"addrs,omitempty"`
+	Notes  []string     `json:"notes,omitempty"` // e.g. forbidden addresses
 }
 
 func (d *netd) listenControl() (net.Listener, error) {
@@ -500,12 +504,32 @@ func (d *netd) serveControl(ln net.Listener) error {
 				case "denied":
 					resp.OK, resp.Events = true, d.ev.Denied(req.Since)
 				case "policy":
-					resp.OK, resp.Policy = true, d.pol.Rules()
+					sp := d.pol.Spec()
+					resp.OK, resp.Policy = true, &sp
 				case "set-policy":
-					if err := d.pol.Set(req.Policy); err != nil {
+					if req.Policy == nil {
+						resp.Error = "no policy"
+					} else if err := d.pol.Apply(*req.Policy); err != nil {
 						resp.Error = err.Error()
 					} else {
 						resp.OK = true
+					}
+				case "resolve":
+					// For the human's approval view: what the name resolves
+					// to, from here, regardless of the policy.
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					addrs, err := d.lookup(ctx, req.Name)
+					cancel()
+					if err != nil {
+						resp.Error = err.Error()
+						break
+					}
+					resp.OK = true
+					for _, a := range addrs {
+						resp.Addrs = append(resp.Addrs, a.String())
+						if why, bad := netsec.Forbidden(a, d.extra...); bad {
+							resp.Notes = append(resp.Notes, a.String()+" is "+why+": it would still be refused")
+						}
 					}
 				default:
 					resp.Error = "unknown op"

@@ -1,0 +1,6 @@
+# open: any public TCP destination (TLS/HTTP/other), still:
+#   - no UDP (except DNS to the msbx resolver), no ICMP, no IPv6;
+#   - no private, loopback, link-local or host/container addresses;
+#   - package registries still only through the registry front.
+# `msbx doctor` warns when a workspace uses it.
+open: true

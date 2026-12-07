@@ -1,0 +1,43 @@
+# balanced (default): locked + a small baseline most coding sessions need.
+# Keep it short and reviewable: every line is a host the agent can reach
+# without asking. Package registries (pypi, npm, crates, Go) are NOT here on
+# purpose: installs go through the msbx registry front with a release-age
+# cooldown, and direct access to the registries is blocked.
+include: locked
+rules:
+  # AI provider APIs
+  - api.anthropic.com:443
+  - statsig.anthropic.com:443
+  - api.openai.com:443
+  - generativelanguage.googleapis.com:443
+  - api.mistral.ai:443
+
+  # Code hosts: git over HTTPS, API, release assets
+  - github.com:443
+  - api.github.com:443
+  - codeload.github.com:443
+  - objects.githubusercontent.com:443
+  - raw.githubusercontent.com:443
+  - release-assets.githubusercontent.com:443
+  - gitlab.com:443
+  - bitbucket.org:443
+
+  # Container registries (docker pull in the guest; OCI images have no
+  # reliable publish date: pin by digest, see .msbx.lock)
+  - registry-1.docker.io:443
+  - auth.docker.io:443
+  - production.cloudflare.docker.com:443
+  - ghcr.io:443
+  - pkg-containers.githubusercontent.com:443
+  - quay.io:443
+  - "*.quay.io:443"
+
+  # Documentation
+  - docs.python.org:443
+  - developer.mozilla.org:443
+  - pkg.go.dev:443
+  - go.dev:443
+  - docs.rs:443
+  - doc.rust-lang.org:443
+  - nodejs.org:443
+  - man7.org:443

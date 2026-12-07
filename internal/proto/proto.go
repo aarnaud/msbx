@@ -2,6 +2,8 @@
 // runner and the guest init.
 package proto
 
+import "encoding/json"
+
 // Guest CID assigned to every msbx VM. Each VM has its own VMM and its own
 // hybrid vsock Unix socket, so CIDs never collide across VMs.
 const GuestCID = 3
@@ -74,6 +76,10 @@ type GuestConfig struct {
 	// share with tag WorkspaceTag is mounted (nodev,nosuid). Empty: none.
 	Workspace         string `json:"workspace,omitempty"`
 	WorkspaceReadOnly bool   `json:"workspace_ro,omitempty"`
+
+	// AgentsMD: instructions for coding agents, written to
+	// /etc/msbx/AGENTS.md and linked from the guest user's home.
+	AgentsMD string `json:"agents_md,omitempty"`
 }
 
 // WorkspaceTag is the virtiofs tag of the workspace share.
@@ -86,9 +92,17 @@ const (
 	ForwardSocket = "forward.sock" // relayed to the guest port forwarder (fwd protocol)
 )
 
-// ControlRequest ops: status, stop, pause, resume.
+// ControlRequest ops: status, stop, pause, resume; network/access (phase g):
+// requests, approve, deny, allow, policy, denied, resolve.
 type ControlRequest struct {
-	Op string `json:"op"`
+	Op       string `json:"op"`
+	ID       string `json:"id,omitempty"`
+	Duration string `json:"duration,omitempty"`
+	Scope    string `json:"scope,omitempty"`
+	Rule     string `json:"rule,omitempty"`
+	Since    string `json:"since,omitempty"`
+	Name     string `json:"name,omitempty"`
+	All      bool   `json:"all,omitempty"`
 }
 
 type ControlResponse struct {
@@ -96,4 +110,5 @@ type ControlResponse struct {
 	Error     string             `json:"error,omitempty"`
 	State     string             `json:"state,omitempty"` // CH vm.info state
 	TimingsMs map[string]float64 `json:"timings_ms,omitempty"`
+	Data      json.RawMessage    `json:"data,omitempty"` // op-specific payload
 }

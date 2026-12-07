@@ -24,6 +24,7 @@ build:
 	$(GOFLAGS_STATIC) -o bin/msbx ./cmd/msbx
 	$(GOFLAGS_STATIC) -o bin/msbx-runner ./cmd/msbx-runner
 	$(GOFLAGS_STATIC) -o bin/msbx-init ./cmd/msbx-init
+	$(GOFLAGS_STATIC) -o bin/msbxctl ./cmd/msbxctl
 
 test:
 	$(GO) test ./...

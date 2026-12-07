@@ -31,7 +31,24 @@ type Rule struct {
 type Policy struct {
 	mu    sync.RWMutex
 	rules []Rule
+	open  bool // any public destination (the "open" preset)
 }
+
+// SetOpen switches the open mode (every name and address matches; the
+// private-range protection still applies in the proxy and the resolver).
+func (p *Policy) SetOpen(open bool) {
+	p.mu.Lock()
+	p.open = open
+	p.mu.Unlock()
+}
+
+func (p *Policy) Open() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.open
+}
+
+var openRule = Rule{Host: "*", Source: "preset:open"}
 
 func New(rules []Rule) (*Policy, error) {
 	p := &Policy{}
@@ -112,6 +129,9 @@ func (p *Policy) MatchHost(host string, port int) (Rule, bool) {
 			return r, true
 		}
 	}
+	if p.open {
+		return openRule, true
+	}
 	return Rule{}, false
 }
 
@@ -120,6 +140,9 @@ func (p *Policy) NameAllowed(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.open {
+		return true
+	}
 	for _, r := range p.rules {
 		if r.Host != "" && hostMatches(r.Host, host) {
 			return true
@@ -137,6 +160,9 @@ func (p *Policy) MatchAddr(ip netip.Addr, port int) (Rule, bool) {
 		if r.CIDR != "" && r.prefix.Contains(ip) && r.portOK(port) {
 			return r, true
 		}
+	}
+	if p.open {
+		return openRule, true
 	}
 	return Rule{}, false
 }
@@ -228,3 +254,21 @@ func (r Rule) MarshalJSON() ([]byte, error) {
 	type plain Rule
 	return json.Marshal(plain(r))
 }
+
+// Spec is a complete policy as exchanged between the CLI, the runner and
+// netd.
+type Spec struct {
+	Open  bool   `json:"open,omitempty"`
+	Rules []Rule `json:"rules"`
+}
+
+// Apply replaces the policy with spec.
+func (p *Policy) Apply(spec Spec) error {
+	if err := p.Set(spec.Rules); err != nil {
+		return err
+	}
+	p.SetOpen(spec.Open)
+	return nil
+}
+
+func (p *Policy) Spec() Spec { return Spec{Open: p.Open(), Rules: p.Rules()} }
