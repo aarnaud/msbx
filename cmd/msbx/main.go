@@ -22,10 +22,13 @@ import (
 func usage() {
 	fmt.Fprint(os.Stderr, `usage: msbx <command> [flags]
 
-Commands available in this build (phase a):
-  build-kernel   build the guest kernel (scripts/build-kernel.sh)
-  build-runner   build the msbx-runner image (make runner)
-  boot-test      boot a hello-world VM inside a runner container and report timings
+Commands available in this build (phases a-b):
+  run <image> [-- cmd...]   run a command in a disposable VM built from <image>
+  rootfs <image>            build (or find) the cached root disk for <image>
+  build-base                build the default guest image (msbx-base)
+  build-kernel              build the guest kernel (scripts/build-kernel.sh)
+  build-runner              build the msbx-runner image (make runner)
+  boot-test                 boot a hello-world VM in a runner container, report timings
 `)
 	os.Exit(2)
 }
@@ -44,6 +47,16 @@ func main() {
 		err = runScript(ctx, "make", append([]string{"runner"}, os.Args[2:]...)...)
 	case "boot-test":
 		err = bootTest(ctx, os.Args[2:])
+	case "build-base":
+		err = buildBase(ctx, os.Args[2:])
+	case "rootfs":
+		err = cmdRootfs(ctx, os.Args[2:])
+	case "run":
+		var code int
+		code, err = cmdRun(ctx, os.Args[2:])
+		if err == nil {
+			os.Exit(code)
+		}
 	case "-h", "--help", "help":
 		usage()
 	default:

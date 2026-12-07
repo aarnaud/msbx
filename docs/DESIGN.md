@@ -1,6 +1,6 @@
 # msbx design
 
-Status: phase (a) — runner image, kernel build, hello-world boot. Sections
+Status: phases (a)–(b) — runner image, kernel, boot, image → rootfs → overlay. Sections
 marked **(verified)** were checked against the pinned upstream release (help
 output and docs copied in `docs/verified/`) or by experiment; **(pending KVM)**
 means it needs a KVM-enabled host and has not been measured yet.
@@ -219,3 +219,93 @@ Environment note (nested Docker): bind-mount sources resolve on the daemon's
 filesystem. When the daemon runs in another container (dind), the runtime dir
 and the workspace must exist at the same path there. `MSBX_RUNTIME_DIR`
 overrides the runtime base for this case.
+
+## 7. Image → root filesystem (phase b)
+
+### Pipeline
+1. **Resolve** through the container daemon (`ImageInspect`, `ImagePull` if
+   missing). Locally built images (`msbx-base`) and the daemon's registry
+   mirrors work the same way. A reference without a digest is resolved once and
+   the digest is printed (`.msbx.lock` recording arrives with workspace
+   config in phase d).
+2. **Export and flatten**: `ImageSave`, then go-containerregistry
+   (`tarball.Image` + `mutate.Extract`) applies the layers in order,
+   whiteouts and opaque directories included, into one tar.
+3. **mkfs**: a tool container (`msbx-runner mkfs`, the host-mapped uid, no
+   capabilities, no network, read-only root) runs `mke2fs -d <tarball>`.
+   e2fsprogs ≥ 1.47.1 reads the tarball through libarchive, so ownership, modes,
+   setuid bits, device nodes, symlinks and hard links come from the tar **and
+   no root is needed** (no extraction to disk). `LC_ALL=C.UTF-8` is required:
+   under the C locale libarchive rejects UTF-8 names (found with msbx-base).
+   The image ext4 has no journal (read-only), is block-rounded with ~10 %
+   headroom, and is written atomically (temp + rename).
+4. **Cache** by image ID (config digest) in `<data>/rootfs/<id>.ext4` +
+   `<id>.json` (entrypoint, cmd, env, workdir, user). Builds for one image are
+   serialised with `flock`.
+
+Measured (this host): debian:trixie-slim → 168 MiB ext4 in 1.5 s; msbx-base
+(build-essential, git, ripgrep, jq) → 608 MiB in 5.4 s. Cache hit: instant.
+
+### Boot disk instead of injecting the init (design choice)
+The spec says to inject the init into the rootfs. msbx boots the kernel from a
+separate 16 MiB read-only **boot disk** (`/opt/msbx/share/boot.ext4` in the
+runner image) holding only `/sbin/msbx-init` and its mount points. The init
+then assembles the real root. Why:
+- image root disks stay a pure function of the image ID: upgrading msbx
+  (init, later msbxctl) never invalidates the rootfs cache;
+- nothing is written into the image's `/sbin`, so no clash with images that
+  ship their own init;
+- the boot disk is part of the checksummed runner image.
+
+### Root assembly in the guest (init)
+Disks are found by virtio-blk **serial** (`msbx-image`, `msbx-upper`), never
+by probe order. The init mounts the image ext4 read-only at `/mnt/lower` and
+the upper disk (ext4, `nodev,nosuid`) at `/mnt/upper`. It assembles overlayfs at
+`/mnt/root` (`upperdir=/mnt/upper/upper, workdir=/mnt/upper/work`) and creates
+missing mount points in the upper layer. It moves `/proc`, `/sys`, `/dev`,
+`/run` into the new root, mounts a private `devpts` (`newinstance`) and
+`/dev/shm`, then switches root with the classic `MS_MOVE` + `chroot` sequence.
+`/tmp` stays on the overlay (disk-backed), not tmpfs, so it never consumes
+guest RAM.
+
+### Upper disk
+50 GiB sparse ext4 by default (`--upper-size`). It is created on first boot by the
+runner, which re-executes its own `mkfs` as the host-mapped uid, so the host
+user owns the file (0660). Formatting uses `lazy_itable_init` and takes ~20–30 ms.
+Allocated size after a run: ~7 MB. Writes survive VM restarts (same VM
+dir) and a fresh VM starts clean (verified).
+
+### Guest config handshake
+The init reports `init-started` over vsock (port 1024) and gets one
+`GuestConfig` JSON line back: mode, argv, env, workdir, uid/gid, user name,
+power-off-on-exit. It then streams `rootfs-ready`, `workload-started`,
+`workload-exited{exit_code}`. The runner serves **only the first connection**
+(the init's, made before any workload code runs) and never blocks on it. Event
+lines are size-limited and only known fields are used, because after the
+workload starts, a hostile guest could write to that stream. Worst case it
+fakes its own exit code.
+
+### Disk file permissions (decision)
+VM disk files belong to the host user (0660, directory 0770). The VMM gets the
+**host-mapped gid as a supplementary group** to open them. The same mapping
+rule as virtiofsd's uid (§2) applies: host gid on rootful Docker and Podman
+keep-id, 0 on rootless Docker. Threat-model impact: a compromised VMM gains
+group access to the host user's group-accessible files *visible in the runner*:
+the VM's own disks and, from phase (c), the workspace. A compromised VMM
+already controls the guest, which has the workspace read-write, so this adds
+no new capability.
+
+### Workload semantics (Docker-compatible)
+argv = ENTRYPOINT + (command-line args, or CMD). Env = PATH/TERM defaults,
+then the image env. HOME/USER come from the image's `/etc/passwd` for the uid,
+otherwise `/home/<host user name>` (created on the overlay). Supplementary
+groups come from `/etc/group`. The workload runs with `setsid`, stdin
+`/dev/null`, output to the console. This is phase (b) only: phase (d)
+replaces it with pty sessions. The exit code becomes `msbx run`'s exit code
+(128+signal when killed).
+
+### Measured (phase b)
+`msbx run msbx-base -- <cmd>`, ms since runner start: VMM API ready 27,
+upper created 20, init 140, root assembled 157, **workload started 159**,
+workload exited 179, VMM exited 325. Total with container ~2.5 s, again
+dominated by the one-shot container lifecycle.

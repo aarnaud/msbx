@@ -4,12 +4,17 @@
 // shared vsock/protocol code) and CGO_ENABLED=0 gives a static binary that
 // reaches main() in a few milliseconds, well inside the startup budget.
 //
-// Phase (a) scope: mount the pseudo filesystems, report "init started" to the
-// runner over vsock with the guest uptime, and power off when msbx.hello=1.
-// Later phases add overlay, network, virtiofs, disks and the session agent.
+// It runs from the read-only msbx boot disk (/dev/vda), never from the image:
+//  1. mount proc, sys, devtmpfs, /run
+//  2. report "init-started" to the runner over vsock, receive the GuestConfig
+//  3. assemble the root: image ext4 (read-only lower) + disk-backed upper,
+//     overlayfs, move the pseudo filesystems into it, switch root
+//  4. run the workload as the configured uid/gid, reap zombies, report the
+//     exit code, power off when asked
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -30,87 +35,116 @@ func main() {
 	logf("starting (uptime %.3fs)", start.Seconds())
 
 	if err := mountEarly(); err != nil {
-		fatal("mounts: %v", err)
+		fatal(nil, "mounts: %v", err)
 	}
 	cmdline := readCmdline()
 
-	ev := proto.BootEvent{
-		Event:       "init-started",
+	host, err := dialHost()
+	if err != nil {
+		fatal(nil, "boot channel: %v", err)
+	}
+	host.send(proto.BootEvent{
+		Event:       proto.EventInitStarted,
 		UptimeNanos: start.Nanoseconds(),
 		Kernel:      kernelRelease(),
-		Cmdline:     cmdline.raw,
-		InitPID:     os.Getpid(),
-	}
-	if err := reportBoot(ev); err != nil {
-		logf("boot report: %v", err)
+		Cmdline:     cmdline,
+		InitPID:     1,
+	})
+	cfg, err := host.readConfig(5 * time.Second)
+	if err != nil {
+		fatal(host, "config: %v", err)
 	}
 
-	if cmdline.get("msbx.hello") == "1" {
+	switch cfg.Mode {
+	case "hello":
 		logf("hello from msbx-init, powering off")
 		poweroff()
+	case "run":
+	default:
+		fatal(host, "unknown mode %q", cfg.Mode)
 	}
 
-	// Later phases: assemble rootfs, start the session agent, exec the workload.
+	if err := assembleRoot(); err != nil {
+		fatal(host, "root filesystem: %v", err)
+	}
+	if cfg.Hostname != "" {
+		_ = unix.Sethostname([]byte(cfg.Hostname))
+	}
+	host.event(proto.EventRootfsReady)
+
+	code, err := runWorkload(cfg, host)
+	if err != nil {
+		fatal(host, "workload: %v", err)
+	}
+	host.send(proto.BootEvent{Event: proto.EventWorkloadExited, UptimeNanos: uptime().Nanoseconds(), ExitCode: code})
+	if cfg.PowerOffOnExit {
+		stopAll()
+		poweroff()
+	}
 	reapForever()
 }
 
-type kcmd struct {
-	raw  string
-	args map[string]string
+// hostConn is the boot channel to the runner (vsock CID 2).
+type hostConn struct {
+	f *os.File
+	r *bufio.Reader
 }
 
-func (k kcmd) get(key string) string { return k.args[key] }
-
-func readCmdline() kcmd {
-	b, _ := os.ReadFile("/proc/cmdline")
-	k := kcmd{raw: strings.TrimSpace(string(b)), args: map[string]string{}}
-	for _, f := range strings.Fields(k.raw) {
-		key, val, _ := strings.Cut(f, "=")
-		k.args[key] = val
-	}
-	return k
-}
-
-func mountEarly() error {
-	type m struct {
-		src, dst, fstype string
-		flags            uintptr
-		data             string
-	}
-	const nosuid, nodev, noexec = unix.MS_NOSUID, unix.MS_NODEV, unix.MS_NOEXEC
-	mounts := []m{
-		{"proc", "/proc", "proc", nosuid | nodev | noexec, ""},
-		{"sysfs", "/sys", "sysfs", nosuid | nodev | noexec, ""},
-		{"devtmpfs", "/dev", "devtmpfs", nosuid, "mode=0755"},
-		{"tmpfs", "/run", "tmpfs", nosuid | nodev, "mode=0755"},
-		{"tmpfs", "/tmp", "tmpfs", nosuid | nodev, "mode=1777"},
-	}
-	for _, x := range mounts {
-		_ = os.MkdirAll(x.dst, 0o755)
-		if err := unix.Mount(x.src, x.dst, x.fstype, x.flags, x.data); err != nil && err != unix.EBUSY {
-			return fmt.Errorf("mount %s on %s: %w", x.fstype, x.dst, err)
-		}
-	}
-	return nil
-}
-
-// reportBoot connects to the host (CID 2) on the boot report port and sends
-// one JSON line.
-func reportBoot(ev proto.BootEvent) error {
+func dialHost() (*hostConn, error) {
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer unix.Close(fd)
 	tv := unix.NsecToTimeval(int64(2 * time.Second))
 	_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_SNDTIMEO, &tv)
 	if err := unix.Connect(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: proto.PortBootReport}); err != nil {
-		return err
+		unix.Close(fd)
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), "vsock-boot")
+	return &hostConn{f: f, r: bufio.NewReaderSize(f, 64<<10)}, nil
+}
+
+func (h *hostConn) send(ev proto.BootEvent) {
+	if h == nil {
+		return
 	}
 	b, _ := json.Marshal(ev)
-	b = append(b, '\n')
-	_, err = unix.Write(fd, b)
-	return err
+	_, _ = h.f.Write(append(b, '\n'))
+}
+
+func (h *hostConn) event(name string) {
+	h.send(proto.BootEvent{Event: name, UptimeNanos: uptime().Nanoseconds()})
+}
+
+func (h *hostConn) readConfig(timeout time.Duration) (*proto.GuestConfig, error) {
+	type res struct {
+		line []byte
+		err  error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		l, err := h.r.ReadBytes('\n')
+		ch <- res{l, err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return nil, r.err
+		}
+		var cfg proto.GuestConfig
+		if err := json.Unmarshal(r.line, &cfg); err != nil {
+			return nil, err
+		}
+		return &cfg, nil
+	case <-time.After(timeout):
+		return nil, fmt.Errorf("no config from the runner within %s", timeout)
+	}
+}
+
+func readCmdline() string {
+	b, _ := os.ReadFile("/proc/cmdline")
+	return strings.TrimSpace(string(b))
 }
 
 func uptime() time.Duration {
@@ -130,9 +164,31 @@ func kernelRelease() string {
 func reapForever() {
 	for {
 		var ws unix.WaitStatus
-		_, err := unix.Wait4(-1, &ws, 0, nil)
-		if err == unix.ECHILD {
+		if _, err := unix.Wait4(-1, &ws, 0, nil); err == unix.ECHILD {
 			time.Sleep(time.Second)
+		}
+	}
+}
+
+// stopAll terminates every remaining process (SIGTERM, then SIGKILL after a
+// grace period) so filesystems are quiet before power-off.
+func stopAll() {
+	_ = unix.Kill(-1, unix.SIGTERM)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var ws unix.WaitStatus
+		pid, err := unix.Wait4(-1, &ws, unix.WNOHANG, nil)
+		if err == unix.ECHILD {
+			return
+		}
+		if pid <= 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	_ = unix.Kill(-1, unix.SIGKILL)
+	for {
+		if _, err := unix.Wait4(-1, nil, 0, nil); err == unix.ECHILD {
+			return
 		}
 	}
 }
@@ -148,7 +204,9 @@ func logf(format string, a ...any) {
 	fmt.Fprintf(os.Stdout, "msbx-init: "+format+"\n", a...)
 }
 
-func fatal(format string, a ...any) {
-	logf("FATAL: "+format, a...)
+func fatal(h *hostConn, format string, a ...any) {
+	msg := fmt.Sprintf(format, a...)
+	logf("FATAL: %s", msg)
+	h.send(proto.BootEvent{Event: proto.EventError, UptimeNanos: uptime().Nanoseconds(), Error: msg})
 	poweroff()
 }

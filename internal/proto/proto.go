@@ -8,7 +8,9 @@ const GuestCID = 3
 
 // vsock ports.
 const (
-	// Guest -> host: the init reports boot progress (one JSON line per event).
+	// Guest -> host: the init's boot channel. The init sends "init-started",
+	// the runner answers with one GuestConfig line, then the init streams
+	// events (one JSON line each) until the workload exits.
 	PortBootReport uint32 = 1024
 	// Host -> guest: session agent (phase d).
 	PortSession uint32 = 1025
@@ -18,12 +20,51 @@ const (
 	PortControl uint32 = 1027
 )
 
+// Disk serials (virtio-blk). The init finds its disks by serial, never by
+// probe order.
+const (
+	SerialImage = "msbx-image" // read-only ext4 built from the OCI image
+	SerialUpper = "msbx-upper" // overlay upper layer, ext4, read-write
+)
+
+// Boot event names.
+const (
+	EventInitStarted     = "init-started"
+	EventRootfsReady     = "rootfs-ready"
+	EventWorkloadStarted = "workload-started"
+	EventWorkloadExited  = "workload-exited"
+	EventError           = "error"
+)
+
 // BootEvent is sent by the init over PortBootReport.
 type BootEvent struct {
 	Event       string `json:"event"`
 	UptimeNanos int64  `json:"uptime_ns"`
 	Kernel      string `json:"kernel,omitempty"`
 	Cmdline     string `json:"cmdline,omitempty"`
-	InitPID     int    `json:"init_pid"`
+	InitPID     int    `json:"init_pid,omitempty"`
+	ExitCode    int    `json:"exit_code,omitempty"`
 	Error       string `json:"error,omitempty"`
+}
+
+// GuestConfig is sent by the runner to the init right after "init-started".
+// Everything in it comes from the host side (image config + msbx config); the
+// init treats it as trusted, the guest never sends it.
+type GuestConfig struct {
+	// Mode "hello" powers off right after boot (boot test); "run" assembles the
+	// root filesystem and runs Cmd.
+	Mode     string `json:"mode"`
+	Hostname string `json:"hostname,omitempty"`
+
+	// Workload.
+	Cmd        []string `json:"cmd,omitempty"` // argv, already resolved from ENTRYPOINT/CMD/overrides
+	Env        []string `json:"env,omitempty"` // KEY=VALUE, image env then overrides
+	WorkingDir string   `json:"working_dir,omitempty"`
+	UID        uint32   `json:"uid"`
+	GID        uint32   `json:"gid"`
+	// User name for HOME/USER when /etc/passwd has no entry for UID.
+	UserName string `json:"user_name,omitempty"`
+
+	// PowerOffOnExit: power the VM off when the workload exits (msbx run).
+	PowerOffOnExit bool `json:"poweroff_on_exit"`
 }

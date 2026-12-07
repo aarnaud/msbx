@@ -6,12 +6,15 @@ package dockerrt
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
 	"syscall"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -58,11 +61,18 @@ func (r *Runtime) Info(ctx context.Context) (*Info, error) {
 
 // RunnerSpec describes one runner container.
 type RunnerSpec struct {
-	Name     string
-	Image    string
-	Args     []string
-	RunDir   string // host runtime dir, mounted at /run/msbx
-	Binds    []mount.Mount
+	Name  string
+	Image string
+	Args  []string
+	// Tool runs a one-shot helper (mkfs) instead of a VM: no /dev/kvm, no VMM
+	// socket dir, runs directly as User.
+	Tool   bool
+	User   string // "uid:gid" (tool containers)
+	RunDir string // host runtime dir, mounted at /run/msbx (VM runners)
+	Binds  []mount.Mount
+	// GroupAdd: extra supplementary groups (the host user's group, so the
+	// runner can reach the 0770 VM directory).
+	GroupAdd []string
 	CapAdd   []string
 	CPUs     float64
 	MemBytes int64 // container memory limit (guest RAM + VMM overhead)
@@ -74,11 +84,23 @@ type RunnerSpec struct {
 // RunnerHostConfig is the hardened HostConfig for every runner. Each entry is
 // justified in docs/DESIGN.md ("Runner container flags").
 func RunnerHostConfig(s RunnerSpec) (*container.HostConfig, error) {
+	pids := s.Pids
+	if s.Tool {
+		return &container.HostConfig{
+			NetworkMode:    "none",
+			CapDrop:        []string{"ALL"},
+			SecurityOpt:    []string{"no-new-privileges"},
+			ReadonlyRootfs: true,
+			Tmpfs:          map[string]string{"/tmp": "rw,nosuid,nodev,noexec,size=16m,mode=1777"},
+			GroupAdd:       s.GroupAdd,
+			Mounts:         s.Binds,
+			Resources:      container.Resources{NanoCPUs: int64(s.CPUs * 1e9), Memory: s.MemBytes, PidsLimit: &pids},
+		}, nil
+	}
 	kvmGID, err := DevGID("/dev/kvm")
 	if err != nil {
 		return nil, fmt.Errorf("/dev/kvm: %w", err)
 	}
-	pids := s.Pids
 	hc := &container.HostConfig{
 		NetworkMode:    container.NetworkMode(s.Network),
 		CapDrop:        []string{"ALL"},
@@ -91,7 +113,7 @@ func RunnerHostConfig(s RunnerSpec) (*container.HostConfig, error) {
 			// the dropped runner (group 10004) only. See cmd/msbx-runner.
 			"/run/msbx-vmm": "rw,nosuid,nodev,noexec,size=1m,uid=0,gid=10004,mode=2750",
 		},
-		GroupAdd: []string{strconv.Itoa(int(kvmGID))},
+		GroupAdd: append([]string{strconv.Itoa(int(kvmGID))}, s.GroupAdd...),
 		Mounts: append([]mount.Mount{{
 			Type: mount.TypeBind, Source: s.RunDir, Target: "/run/msbx",
 		}}, s.Binds...),
@@ -116,7 +138,7 @@ func (r *Runtime) Run(ctx context.Context, s RunnerSpec) (stdout, stderr []byte,
 	}
 	created, err := r.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name:       s.Name,
-		Config:     &container.Config{Image: s.Image, Cmd: s.Args, Labels: s.Labels},
+		Config:     &container.Config{Image: s.Image, Cmd: s.Args, Labels: s.Labels, User: s.User},
 		HostConfig: hc,
 	})
 	if err != nil {
@@ -158,4 +180,95 @@ func DevGID(path string) (uint32, error) {
 		return 0, fmt.Errorf("stat %s: unsupported", path)
 	}
 	return st.Gid, nil
+}
+
+// ImageInfo is what msbx needs from an image.
+type ImageInfo struct {
+	ID          string // config digest, "sha256:..."
+	RepoDigests []string
+	Entrypoint  []string
+	Cmd         []string
+	Env         []string
+	WorkingDir  string
+	User        string
+	Size        int64
+}
+
+// ErrImageNotFound is returned by InspectImage for unknown images.
+var ErrImageNotFound = errors.New("image not found")
+
+func (r *Runtime) InspectImage(ctx context.Context, ref string) (*ImageInfo, error) {
+	res, err := r.cli.ImageInspect(ctx, ref)
+	if err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return nil, fmt.Errorf("%s: %w", ref, ErrImageNotFound)
+		}
+		return nil, err
+	}
+	in := &ImageInfo{ID: res.ID, RepoDigests: res.RepoDigests, Size: res.Size}
+	if c := res.Config; c != nil {
+		in.Entrypoint, in.Cmd, in.Env, in.WorkingDir, in.User = c.Entrypoint, c.Cmd, c.Env, c.WorkingDir, c.User
+	}
+	return in, nil
+}
+
+// PullImage pulls through the daemon (and its registry mirrors).
+func (r *Runtime) PullImage(ctx context.Context, ref string, progress io.Writer) error {
+	resp, err := r.cli.ImagePull(ctx, ref, client.ImagePullOptions{})
+	if err != nil {
+		return err
+	}
+	defer resp.Close()
+	for msg, err := range resp.JSONMessages(ctx) {
+		if err != nil {
+			return err
+		}
+		if msg.Error != nil {
+			return fmt.Errorf("pull %s: %s", ref, msg.Error.Message)
+		}
+		if progress != nil && msg.Status != "" && msg.Progress == nil {
+			fmt.Fprintf(progress, "%s %s\n", msg.ID, msg.Status)
+		}
+	}
+	return nil
+}
+
+// SaveImage writes `docker save` output for one image to w.
+func (r *Runtime) SaveImage(ctx context.Context, id string, w io.Writer) error {
+	rc, err := r.cli.ImageSave(ctx, []string{id})
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	_, err = io.Copy(w, rc)
+	return err
+}
+
+// BuildImage builds a Dockerfile given as a tar build context.
+func (r *Runtime) BuildImage(ctx context.Context, buildCtx io.Reader, tag string, buildArgs map[string]*string, progress io.Writer) error {
+	res, err := r.cli.ImageBuild(ctx, buildCtx, client.ImageBuildOptions{
+		Tags: []string{tag}, Remove: true, ForceRemove: true, PullParent: false, BuildArgs: buildArgs,
+	})
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	dec := json.NewDecoder(res.Body)
+	for {
+		var m struct {
+			Stream string `json:"stream"`
+			Error  string `json:"error"`
+		}
+		if err := dec.Decode(&m); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if m.Error != "" {
+			return fmt.Errorf("build %s: %s", tag, m.Error)
+		}
+		if progress != nil {
+			fmt.Fprint(progress, m.Stream)
+		}
+	}
 }

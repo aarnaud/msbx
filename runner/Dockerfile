@@ -70,18 +70,22 @@ ENV CGO_ENABLED=0
 RUN go build -trimpath -ldflags='-s -w' -o /out/msbx-runner ./cmd/msbx-runner \
  && go build -trimpath -ldflags='-s -w' -o /out/msbx-init ./cmd/msbx-init
 
-# ---------------------------------------------------------------- hello rootfs (phase a boot test)
-FROM ${DEBIAN_IMAGE} AS hello
+# ---------------------------------------------------------------- boot disk
+# Read-only root the kernel boots from: only the init and the mount points it
+# uses to assemble the real root (image lower + disk-backed upper, overlayfs).
+# Kept separate from image rootfs disks so those are cached by image ID alone.
+FROM ${DEBIAN_IMAGE} AS bootdisk
 RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=gobuild /out/msbx-init /rootfs/sbin/msbx-init
-RUN mkdir -p /rootfs/proc /rootfs/sys /rootfs/dev /rootfs/tmp /rootfs/run \
- && mkfs.ext4 -q -F -L msbx-hello -O ^has_journal -E root_owner=0:0 -d /rootfs /hello.ext4 16M
+RUN mkdir -p /rootfs/proc /rootfs/sys /rootfs/dev /rootfs/run /rootfs/tmp \
+      /rootfs/mnt/lower /rootfs/mnt/upper /rootfs/mnt/root \
+ && mkfs.ext4 -q -F -L msbx-boot -O ^has_journal -E root_owner=0:0 -d /rootfs /boot.ext4 16M
 
 # ---------------------------------------------------------------- final
 FROM ${DEBIAN_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libseccomp2 libcap-ng0 nftables e2fsprogs \
+      libseccomp2 libcap-ng0 nftables e2fsprogs libarchive13t64 \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /run/msbx /run/msbx-vmm \
  # Distinct unprivileged users, one per component (docs/DESIGN.md, "Runner").
@@ -93,7 +97,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=fetch /out/ /opt/msbx/bin/
 COPY --from=virtiofsd /virtiofsd /opt/msbx/bin/virtiofsd
 COPY --from=gobuild /out/ /opt/msbx/bin/
-COPY --from=hello /hello.ext4 /opt/msbx/share/hello.ext4
+COPY --from=bootdisk /boot.ext4 /opt/msbx/share/boot.ext4
 COPY build/vmlinux /opt/msbx/share/vmlinux
 COPY versions.env /opt/msbx/share/versions.env
 RUN cd /opt/msbx && find bin share -type f -exec sha256sum {} + > /tmp/SHA256SUMS && mv /tmp/SHA256SUMS share/SHA256SUMS

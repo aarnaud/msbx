@@ -1,0 +1,154 @@
+// Package imgstore turns OCI/Docker images into read-only ext4 root disks,
+// cached by image ID (config digest).
+//
+// Images come from the container daemon (pulled through it if missing), so
+// locally built images (msbx-base) and registry mirrors work the same way. The
+// image is exported (`docker save`), flattened with go-containerregistry
+// (whiteouts applied), and turned into ext4 by `msbx-runner mkfs` in a tool
+// container running as the host user (mke2fs reads the tarball directly, no
+// root needed).
+package imgstore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	"github.com/moby/moby/api/types/mount"
+	"golang.org/x/sys/unix"
+
+	"msbx/internal/dockerrt"
+)
+
+type Store struct {
+	RT          *dockerrt.Runtime
+	DataDir     string // shared with the daemon at the same path
+	RunnerImage string
+	// Container-side uid/gid that map to the host user (see DESIGN.md §2).
+	UID, GID int
+	Log      io.Writer
+}
+
+// Rootfs is a built root disk.
+type Rootfs struct {
+	Path  string             `json:"path"`
+	Image dockerrt.ImageInfo `json:"image"`
+}
+
+func (s *Store) dir() string { return filepath.Join(s.DataDir, "rootfs") }
+
+// Resolve returns the image, pulling it through the daemon if it is missing.
+func (s *Store) Resolve(ctx context.Context, ref string) (*dockerrt.ImageInfo, error) {
+	in, err := s.RT.InspectImage(ctx, ref)
+	if errors.Is(err, dockerrt.ErrImageNotFound) {
+		if strings.HasPrefix(ref, "sha256:") {
+			return nil, err // a local image ID cannot be pulled
+		}
+		fmt.Fprintf(s.Log, "msbx: pulling %s\n", ref)
+		if err := s.RT.PullImage(ctx, ref, nil); err != nil {
+			return nil, err
+		}
+		in, err = s.RT.InspectImage(ctx, ref)
+	}
+	return in, err
+}
+
+// Build returns the cached root disk for the image, building it if needed.
+func (s *Store) Build(ctx context.Context, img *dockerrt.ImageInfo) (*Rootfs, error) {
+	hex := strings.TrimPrefix(img.ID, "sha256:")
+	if len(hex) != 64 {
+		return nil, fmt.Errorf("unexpected image ID %q", img.ID)
+	}
+	if err := os.MkdirAll(s.dir(), 0o770); err != nil {
+		return nil, err
+	}
+	disk := filepath.Join(s.dir(), hex+".ext4")
+	meta := filepath.Join(s.dir(), hex+".json")
+
+	// One builder per image at a time; others wait and reuse the result.
+	lock, err := os.OpenFile(filepath.Join(s.dir(), hex+".lock"), os.O_CREATE|os.O_RDWR, 0o660)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		return nil, err
+	}
+
+	rf := &Rootfs{Path: disk, Image: *img}
+	if _, err := os.Stat(disk); err == nil {
+		return rf, nil
+	}
+
+	tmpDir := filepath.Join(s.DataDir, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o770); err != nil {
+		return nil, err
+	}
+	flat := filepath.Join(tmpDir, hex+".tar")
+	defer os.Remove(flat)
+	fmt.Fprintf(s.Log, "msbx: building root disk for %s\n", img.ID[:19])
+	if err := s.flatten(ctx, img.ID, flat, tmpDir); err != nil {
+		return nil, err
+	}
+
+	out, errOut, code, err := s.RT.Run(ctx, dockerrt.RunnerSpec{
+		Name:  "msbx-mkfs-" + hex[:12],
+		Image: s.RunnerImage,
+		Tool:  true,
+		User:  strconv.Itoa(s.UID) + ":" + strconv.Itoa(s.GID),
+		Args:  []string{"mkfs", "--tar", flat, "--out", disk, "--label", "msbx-image"},
+		Binds: []mount.Mount{
+			{Type: mount.TypeBind, Source: tmpDir, Target: tmpDir, ReadOnly: true},
+			{Type: mount.TypeBind, Source: s.dir(), Target: s.dir()},
+		},
+		CPUs: 2, MemBytes: 512 << 20, Pids: 64,
+		Labels: map[string]string{"msbx.role": "mkfs"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("mkfs failed (exit %d): %s %s", code, out, errOut)
+	}
+	b, _ := json.MarshalIndent(rf, "", "  ")
+	if err := os.WriteFile(meta, b, 0o660); err != nil {
+		return nil, err
+	}
+	return rf, nil
+}
+
+// flatten exports the image and writes its flattened filesystem as one tar.
+func (s *Store) flatten(ctx context.Context, id, dst, tmpDir string) error {
+	saved, err := os.CreateTemp(tmpDir, "save-*.tar")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(saved.Name())
+	defer saved.Close()
+	if err := s.RT.SaveImage(ctx, id, saved); err != nil {
+		return fmt.Errorf("export %s: %w", id, err)
+	}
+	img, err := tarball.Image(func() (io.ReadCloser, error) { return os.Open(saved.Name()) }, nil)
+	if err != nil {
+		return fmt.Errorf("read exported image: %w", err)
+	}
+	rc := mutate.Extract(img)
+	defer rc.Close()
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o660)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, rc); err != nil {
+		f.Close()
+		return fmt.Errorf("flatten: %w", err)
+	}
+	return f.Close()
+}
