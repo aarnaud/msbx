@@ -124,10 +124,16 @@ func bootTest(ctx context.Context, args []string) error {
 	return nil
 }
 
+// runtimeBase is where per-VM runtime dirs live. MSBX_RUNTIME_DIR overrides it
+// (used when the Docker daemon runs in another container and only some paths
+// are shared with it: bind-mount sources resolve on the daemon's side).
 func runtimeBase() (string, error) {
+	if d := os.Getenv("MSBX_RUNTIME_DIR"); d != "" {
+		return d, os.MkdirAll(d, 0o700)
+	}
 	d := os.Getenv("XDG_RUNTIME_DIR")
 	if d == "" {
-		return "", fmt.Errorf("XDG_RUNTIME_DIR is not set")
+		return "", fmt.Errorf("XDG_RUNTIME_DIR is not set (or set MSBX_RUNTIME_DIR)")
 	}
 	p := filepath.Join(d, "msbx")
 	if err := os.MkdirAll(p, 0o700); err != nil {

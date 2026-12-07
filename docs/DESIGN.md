@@ -12,7 +12,7 @@ means it needs a KVM-enabled host and has not been measured yet.
 | Cloud Hypervisor + ch-remote | v55.0 | static release binaries, sha256 pinned in `versions.env` |
 | virtiofsd (Rust) | v1.15.0 | built from the GitLab tag tarball (sha256 pinned), `cargo build --locked` |
 | git-pkgs/proxy | 0.12.0 | release tarball, sha256 pinned, matches upstream `checksums.txt` (cosign bundle available, verification TODO in phase h) |
-| Guest kernel | 6.18.64 (LTS) | kernel.org tarball; sha256 pinned after verifying `sha256sums.asc` with pinned signing-key fingerprints (`scripts/build-kernel.sh --pin`) |
+| Guest kernel | 6.18.64 (LTS) | kernel.org tarball; sha256 pinned after verifying the developer signature `linux-X.tar.sign` (Greg Kroah-Hartman's key, fingerprint pinned) with `scripts/build-kernel.sh --pin`. `sha256sums.asc` is not used: it is signed by kernel.org's automated key |
 | Base images | debian trixie-slim, rust 1, golang 1.27 | pinned by digest in `versions.env` |
 
 ## 2. Verified upstream interfaces
@@ -34,6 +34,22 @@ means it needs a KVM-enabled host and has not been measured yet.
 - `image_type: "Raw"` is set explicitly on every disk to disable format probing
   (a guest-writable disk must never be probed as qcow2).
 - `--seccomp true` (default) kills the VMM on a prohibited syscall.
+- **The API socket is always 0700.** CH chmods `--api-socket path=` to 0700
+  whatever the umask (found when the dropped runner got EACCES). The runner
+  therefore binds the socket itself, as root, in `/run/msbx-vmm` (tmpfs,
+  root:sup 2750), sets it 0660 group sup, and passes the listening fd with
+  `--api-socket fd=3`. The VMM gets no write access to any directory, and
+  only the runner (sup) can connect. virtiofsd and the host CLI cannot.
+- **Disk backends under Docker's default seccomp:** the io_uring probe fails
+  (the default profile blocks `io_uring_*`), so CH uses the Linux AIO
+  backend. Sparse/discard support does not depend on the backend: it comes
+  from a per-file `fallocate(PUNCH_HOLE)` probe (`block/src/lib.rs`), which
+  fails only on read-only fds. The read-only root disk is attached with
+  `sparse=false`. To check in phase (i): punch-hole support on the disks
+  directory's filesystem (ext4/xfs/btrfs, ZFS ≥ 2.2).
+- Unix socket paths are limited to 108 bytes (`SUN_LEN`): CH refuses longer
+  vsock paths, and the derived `<vsock>_<port>` names make this tighter. msbx keeps
+  runtime paths short (`/run/msbx/...` in the runner).
 - `--landlock` exists; to be evaluated in phase (k) as defence in depth.
 
 ### vsock (verified in docs/vsock.md and the muxer source)
@@ -152,6 +168,28 @@ buffers. Consequences:
 
 ## 5. Startup budget
 
+### Measured (phase a, 2026-12-07)
+Host: 16 vCPU, Linux 6.18.64, KVM, rootful Docker 27.5.1 (nested dind,
+default seccomp, cgroup v2). Hello VM: 1 vCPU, 512 MiB shared memory,
+read-only 16 MiB ext4 root, init powers off right away. 10 runs, all OK.
+Times are ms since the runner entrypoint started.
+
+| Milestone | median | min | max |
+|---|---|---|---|
+| VMM API ready | 7.7 | 3.2 | 8.7 |
+| `vm.create` done | 8.9 | 3.6 | 9.8 |
+| `vm.boot` returned | 46.3 | 24.5 | 57.6 |
+| **guest init running (vsock report received)** | **164.7** | 81.2 | 179.2 |
+| guest powered off, VMM exited | 232.0 | 141.9 | 251.6 |
+| guest `CLOCK_BOOTTIME` when init starts | 93.3 | 43.8 | 99.5 |
+| total incl. container create/start/wait/logs/remove | 2489 | 2313 | 2527 |
+
+The 300 ms target (runner up → init running) is met with ~135 ms margin.
+Container lifecycle dominates the total. Most of the ~2.3 s is outside the
+runner (create, start, wait, log fetch, removal through the nested daemon) and
+is measured separately in phase (d), where the runner stays up. Same boot
+without a container (CH run directly): 265 ms wall clock including poweroff.
+
 Target: < 300 ms from `msbx` to the guest init running, measured once the
 runner container is up. The runner reports `vmm_spawned`, `api_ready`,
 `vm_created`, `vm_boot_returned`, `init_reported` (ms since runner start), and
@@ -160,10 +198,24 @@ direct boot of an uncompressed vmlinux, no firmware, no initramfs, no modules,
 virtio console only (serial off), `quiet`, a Go static init.
 (pending KVM: numbers.)
 
-## 6. Open items before phase (b)
-- Boot and timing on KVM, rootful + rootless Docker + rootless Podman: /dev/kvm
-  access with `--group-add` under each (rootless: the kvm gid must be mapped
-  into the userns, otherwise the device shows up as `nogroup` and only world
-  permissions apply).
-- Whether CH runs with Docker's default seccomp profile unchanged.
-- Kernel build (blocked: `cdn.kernel.org` not on the sandbox allowlist).
+## 6. Phase (a) checkpoint findings
+
+Verified on rootful Docker (nested dind):
+- CH v55 runs unchanged under Docker's default seccomp profile, with its own
+  seccomp filter on top (`--seccomp true`). No custom profile is needed.
+- Capabilities: **SETUID + SETGID only** (CapEff `0xc0` at entry, 0 after the
+  drop). NET_ADMIN arrives in phase (f).
+- /dev/kvm through `--device /dev/kvm` + `--group-add <host kvm gid>`. On this
+  host /dev/kvm is 0666, so the group grant is not exercised here.
+- virtiofsd: see §2 (`--sandbox none`).
+
+Still open, need other hosts:
+- rootless Docker and rootless Podman: /dev/kvm access (in a userns the kvm gid
+  must be mapped, otherwise the device shows up as `nogroup` and only world
+  permissions apply). Also the virtiofsd uid choice from §2, end to end.
+- A host where /dev/kvm is 0660 root:kvm, to exercise `--group-add`.
+
+Environment note (nested Docker): bind-mount sources resolve on the daemon's
+filesystem. When the daemon runs in another container (dind), the runtime dir
+and the workspace must exist at the same path there. `MSBX_RUNTIME_DIR`
+overrides the runtime base for this case.

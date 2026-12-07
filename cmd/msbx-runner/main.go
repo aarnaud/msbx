@@ -40,10 +40,13 @@ const (
 	// only uid besides the VMM allowed on the VMM API socket.
 	uidSup = 10004
 
-	// Container-private tmpfs (mode 2770 vmm:sup, set by the host CLI's mount
-	// options) holding the VMM API socket. It is NOT in the shared run dir:
-	// virtiofsd runs as the uid that maps to the host user, so anything the host
-	// user can reach in the shared dir, a compromised virtiofsd can reach too.
+	// Container-private tmpfs (mode 2750, owner root, group sup, set by the host
+	// CLI's mount options) holding the VMM API socket. It is NOT in the shared
+	// run dir: virtiofsd runs as the uid that maps to the host user, so anything
+	// the host user can reach in the shared dir, a compromised virtiofsd can
+	// reach too. The runner binds the socket itself (as root, so it can create
+	// it) and passes the listening fd to the VMM (--api-socket fd=3): the VMM
+	// needs no write access anywhere, and only the sup group can connect.
 	vmmDir = "/run/msbx-vmm"
 )
 
@@ -137,24 +140,41 @@ func run(o options) (rep report) {
 	bootCh := make(chan proto.BootEvent, 1)
 	go acceptBoot(bootLn, bootCh)
 
+	// VMM API socket: bound here, handed to the VMM as fd 3. The file inherits
+	// group sup from the setgid dir; 0660 lets the dropped runner connect.
+	apiLn, err := net.ListenUnix("unix", &net.UnixAddr{Name: apiSock, Net: "unix"})
+	if err != nil {
+		return fail(fmt.Errorf("VMM API socket: %w", err))
+	}
+	apiLn.SetUnlinkOnClose(true)
+	defer apiLn.Close()
+	if err := os.Chmod(apiSock, 0o660); err != nil {
+		return fail(fmt.Errorf("VMM API socket: %w", err))
+	}
+	apiFile, err := apiLn.File()
+	if err != nil {
+		return fail(fmt.Errorf("VMM API socket: %w", err))
+	}
+
 	// Start cloud-hypervisor as its own uid, no capabilities.
 	ch := exec.Command(filepath.Join(binDir, "cloud-hypervisor"),
-		"--api-socket", "path="+apiSock,
+		"--api-socket", "fd=3",
 		"--seccomp", "true",
 		"-v",
 	)
 	ch.Stdout, ch.Stderr = os.Stderr, os.Stderr
+	ch.ExtraFiles = []*os.File{apiFile} // fd 3
 	ch.SysProcAttr = &syscall.SysProcAttr{
 		Credential: &syscall.Credential{Uid: uidVMM, Gid: uidVMM, Groups: []uint32{uint32(kvmGID)}},
 		Setpgid:    true,
 		Pdeathsig:  syscall.SIGKILL,
 	}
-	// The VMM creates ch.sock (private dir, group sup via setgid) and the vsock
-	// socket (shared run dir, used by the host CLI): group/other bits are
-	// governed by the directories, so the socket modes can stay permissive.
+	// The VMM creates the vsock socket in the shared run dir (used by the host
+	// CLI); access to it is governed by that dir, so its mode can be permissive.
 	oldMask := unix.Umask(0)
 	err = ch.Start()
 	unix.Umask(oldMask)
+	apiFile.Close()
 	if err != nil {
 		return fail(fmt.Errorf("start cloud-hypervisor: %w", err))
 	}
@@ -182,7 +202,7 @@ func run(o options) (rep report) {
 
 	api := chapi.New(apiSock)
 	if err := api.WaitReady(sigCtx); err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("%w (%s)", err, sockDiag(apiSock)))
 	}
 	mark("api_ready")
 
@@ -197,7 +217,9 @@ func run(o options) (rep report) {
 		Cpus:    &chapi.CpusConfig{BootVcpus: o.cpus, MaxVcpus: o.cpus},
 		Memory:  &chapi.MemoryConfig{Size: o.memMiB << 20, Shared: true},
 		Payload: chapi.PayloadConfig{Kernel: o.kernel, Cmdline: cmdline},
-		Disks:   []chapi.DiskConfig{{Path: o.rootfs, Readonly: true, ImageType: "Raw", ID: "rootfs"}},
+		// Read-only: no discard, and sparse=false skips CH's fallocate probe
+		// (which can only fail on a read-only fd and logs a warning).
+		Disks:   []chapi.DiskConfig{{Path: o.rootfs, Readonly: true, ImageType: "Raw", ID: "rootfs", Sparse: chapi.Bool(false)}},
 		Vsock:   &chapi.VsockConfig{Cid: proto.GuestCID, Socket: vsockSock},
 		Serial:  &chapi.ConsoleConfig{Mode: "Off"},
 		Console: &chapi.ConsoleConfig{Mode: "File", File: o.consoleLog},
@@ -306,6 +328,20 @@ func procStatus() (caps string, nnp bool, seccomp string) {
 		}
 	}
 	return
+}
+
+// sockDiag describes why a Unix socket may be unreachable, for error reports.
+func sockDiag(path string) string {
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		return fmt.Sprintf("stat %s: %v", path, err)
+	}
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		return fmt.Sprintf("%s mode=%o uid=%d gid=%d, dial as uid %d: %v", path, st.Mode&0o7777, st.Uid, st.Gid, os.Getuid(), err)
+	}
+	c.Close()
+	return fmt.Sprintf("%s mode=%o uid=%d gid=%d: dial ok", path, st.Mode&0o7777, st.Uid, st.Gid)
 }
 
 func tail(path string) string {

@@ -87,8 +87,9 @@ func RunnerHostConfig(s RunnerSpec) (*container.HostConfig, error) {
 		ReadonlyRootfs: true,
 		Tmpfs: map[string]string{
 			"/tmp": "rw,nosuid,nodev,noexec,size=16m,mode=1777",
-			// VMM API socket dir: vmm (10001) and the dropped runner (10004) only.
-			"/run/msbx-vmm": "rw,nosuid,nodev,noexec,size=1m,uid=10001,gid=10004,mode=2770",
+			// VMM API socket dir: created by the runner as root, reachable by
+			// the dropped runner (group 10004) only. See cmd/msbx-runner.
+			"/run/msbx-vmm": "rw,nosuid,nodev,noexec,size=1m,uid=0,gid=10004,mode=2750",
 		},
 		GroupAdd: []string{strconv.Itoa(int(kvmGID))},
 		Mounts: append([]mount.Mount{{
