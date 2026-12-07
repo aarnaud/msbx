@@ -320,5 +320,22 @@ func cmdConfig(ctx context.Context, args []string) error {
 	for _, l := range c.Show() {
 		fmt.Println(l)
 	}
+	dd, _ := dataDir()
+	spec, err := effectiveSpec(c, filepath.Join(dd, "vms", vmID(ws)))
+	if err != nil {
+		return err
+	}
+	fmt.Println("\neffective allowlist (outbound, the guest can reach):")
+	if spec.Open {
+		fmt.Println("  any public TCP destination (open preset)")
+	}
+	for _, r := range spec.Rules {
+		fmt.Printf("  %-45s %s\n", r.String(), r.Source)
+	}
+	if len(spec.Blocked) > 0 {
+		fmt.Printf("blocked unless explicitly allowed (registry front enabled): %s\n", strings.Join(spec.Blocked, ", "))
+	}
 	return nil
 }
+
+func newFlagSet(name string) *flag.FlagSet { return flag.NewFlagSet(name, flag.ExitOnError) }

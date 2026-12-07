@@ -42,6 +42,11 @@ Network policy (phase g):
   policy show | allow RULE [--duration 1h] [--persist] | log
   denied [--since 10m]      recent blocked connections
   init --agents-file        write the sandbox instructions (AGENTS.md) into the workspace
+
+Package registries (phase h):
+  cache ls                  registry cache contents per ecosystem
+  cache purge [--ecosystem E] [--package PURL] [--older-than 30d] [--yes]
+  cache reset [--yes]       wipe the registry cache and its database
   config show               effective configuration and where each value comes from
   Common flags: --workspace DIR --image REF --cpus N --mem SIZE
 
@@ -94,6 +99,8 @@ func main() {
 		err = cmdDenied(ctx, os.Args[2:])
 	case "init":
 		err = cmdInit(ctx, os.Args[2:])
+	case "cache":
+		err = cmdCache(ctx, os.Args[2:])
 	case "__hostd":
 		err = runHostd(os.Args[2:])
 	case "build-kernel":

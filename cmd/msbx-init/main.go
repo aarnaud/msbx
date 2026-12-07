@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"msbx/internal/proto"
+	"msbx/internal/regguest"
 )
 
 func main() {
@@ -80,8 +81,21 @@ func main() {
 	if err := mountWorkspace(cfg); err != nil {
 		fatal(host, "workspace: %v", err)
 	}
-	if err := writeAgentsMD(cfg, envGet(buildEnv(cfg), "HOME")); err != nil {
+	env := buildEnv(cfg)
+	if err := writeAgentsMD(cfg, envGet(env, "HOME")); err != nil {
 		logf("AGENTS.md: %v", err)
+	}
+	if cfg.Registry != "" {
+		if err := regguest.WriteSystemConfigs(cfg.Registry); err != nil {
+			logf("registry configs: %v", err)
+		}
+		cargoHome := envGet(env, "CARGO_HOME")
+		if cargoHome == "" && envGet(env, "HOME") != "/" {
+			cargoHome = envGet(env, "HOME") + "/.cargo"
+		}
+		if err := regguest.WriteUserConfigs(cfg.Registry, cargoHome, int(cfg.UID), int(cfg.GID)); err != nil {
+			logf("cargo config: %v", err)
+		}
 	}
 	host.event(proto.EventRootfsReady)
 

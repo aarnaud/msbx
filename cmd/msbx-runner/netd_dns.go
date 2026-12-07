@@ -146,7 +146,11 @@ func (d *netd) answer(q []byte, maxSize int) []byte {
 		if d.nxdom {
 			rc = dnsmessage.RCodeNameError
 		}
-		return fail(rc, edeBlocked, "msbx: "+name+" is not in the network policy", ev)
+		msg := "msbx: " + name + " is not in the network policy"
+		if d.pol.Blocked(name) {
+			msg = "msbx: " + name + " is a package registry; use the msbx registry front"
+		}
+		return fail(rc, edeBlocked, msg, ev)
 	}
 
 	var answers []netip.Addr

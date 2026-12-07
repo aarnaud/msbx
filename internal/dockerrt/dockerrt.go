@@ -20,6 +20,7 @@ import (
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 )
 
@@ -68,10 +69,11 @@ type RunnerSpec struct {
 	Args  []string
 	// Tool runs a one-shot helper (mkfs) instead of a VM: no /dev/kvm, no VMM
 	// socket dir, runs directly as User.
-	Tool   bool
-	User   string // "uid:gid" (tool containers)
-	RunDir string // host runtime dir, mounted at /run/msbx (VM runners)
-	Binds  []mount.Mount
+	Tool       bool
+	Entrypoint []string // tool containers only: override the image entrypoint
+	User       string   // "uid:gid" (tool containers)
+	RunDir     string   // host runtime dir, mounted at /run/msbx (VM runners)
+	Binds      []mount.Mount
 	// GroupAdd: extra supplementary groups (the host user's group, so the
 	// runner can reach the 0770 VM directory).
 	GroupAdd []string
@@ -79,13 +81,14 @@ type RunnerSpec struct {
 	// in this container's netns: NET_ADMIN for the setup (dropped before the
 	// guest boots), /dev/net/tun, IPv6 enabled in the netns so guest IPv6 can
 	// be rejected actively, and the egress network.
-	CapAdd       []string
-	CPUs         float64
-	MemBytes     int64 // container memory limit (guest RAM + VMM overhead)
-	Pids         int64
-	Network      string // docker network ("none" without GuestNetwork)
-	GuestNetwork bool
-	Labels       map[string]string
+	CapAdd        []string
+	CPUs          float64
+	MemBytes      int64 // container memory limit (guest RAM + VMM overhead)
+	Pids          int64
+	Network       string // docker network ("none" without GuestNetwork)
+	ExtraNetworks []string
+	GuestNetwork  bool
+	Labels        map[string]string
 }
 
 // RunnerHostConfig is the hardened HostConfig for every runner. Each entry is
@@ -96,6 +99,7 @@ func RunnerHostConfig(s RunnerSpec) (*container.HostConfig, error) {
 		return &container.HostConfig{
 			NetworkMode:    "none",
 			CapDrop:        []string{"ALL"},
+			CapAdd:         s.CapAdd,
 			SecurityOpt:    []string{"no-new-privileges"},
 			ReadonlyRootfs: true,
 			Tmpfs:          map[string]string{"/tmp": "rw,nosuid,nodev,noexec,size=16m,mode=1777"},
@@ -165,7 +169,7 @@ func (r *Runtime) Run(ctx context.Context, s RunnerSpec) (stdout, stderr []byte,
 	}
 	created, err := r.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name:       s.Name,
-		Config:     &container.Config{Image: s.Image, Cmd: s.Args, Labels: s.Labels, User: s.User},
+		Config:     &container.Config{Image: s.Image, Cmd: s.Args, Labels: s.Labels, User: s.User, Entrypoint: s.Entrypoint},
 		HostConfig: hc,
 	})
 	if err != nil {
@@ -174,6 +178,11 @@ func (r *Runtime) Run(ctx context.Context, s RunnerSpec) (stdout, stderr []byte,
 	defer func() {
 		_, _ = r.cli.ContainerRemove(context.WithoutCancel(ctx), created.ID, client.ContainerRemoveOptions{Force: true})
 	}()
+	for _, n := range s.ExtraNetworks {
+		if err := r.Connect(ctx, n, created.ID); err != nil {
+			return nil, nil, -1, fmt.Errorf("network %s: %w", n, err)
+		}
+	}
 	wait := r.cli.ContainerWait(ctx, created.ID, client.ContainerWaitOptions{Condition: container.WaitConditionNextExit})
 	if _, err := r.cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 		return nil, nil, -1, err
@@ -320,6 +329,12 @@ func (r *Runtime) StartDetached(ctx context.Context, s RunnerSpec) (string, erro
 	if err != nil {
 		return "", err
 	}
+	for _, n := range s.ExtraNetworks {
+		if err := r.Connect(ctx, n, created.ID); err != nil {
+			_, _ = r.cli.ContainerRemove(context.WithoutCancel(ctx), created.ID, client.ContainerRemoveOptions{Force: true})
+			return "", fmt.Errorf("network %s: %w", n, err)
+		}
+	}
 	if _, err := r.cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 		_, _ = r.cli.ContainerRemove(context.WithoutCancel(ctx), created.ID, client.ContainerRemoveOptions{Force: true})
 		return "", err
@@ -329,13 +344,15 @@ func (r *Runtime) StartDetached(ctx context.Context, s RunnerSpec) (string, erro
 
 // ContainerState is what msbx needs to know about a runner.
 type ContainerState struct {
-	ID       string
-	Name     string
-	Running  bool
-	ExitCode int
-	Labels   map[string]string
-	Status   string // human readable ("Up 5 minutes")
-	Created  time.Time
+	ID      string
+	Name    string
+	Running bool
+	// Restarting: crash-looping under a restart policy (Running is true then).
+	Restarting bool
+	ExitCode   int
+	Labels     map[string]string
+	Status     string // human readable ("Up 5 minutes")
+	Created    time.Time
 }
 
 // ErrNoContainer is returned for unknown containers.
@@ -352,7 +369,7 @@ func (r *Runtime) Inspect(ctx context.Context, name string) (*ContainerState, er
 	c := res.Container
 	st := &ContainerState{ID: c.ID, Name: strings.TrimPrefix(c.Name, "/")}
 	if c.State != nil {
-		st.Running, st.ExitCode = c.State.Running, c.State.ExitCode
+		st.Running, st.Restarting, st.ExitCode = c.State.Running, c.State.Restarting, c.State.ExitCode
 	}
 	if c.Config != nil {
 		st.Labels = c.Config.Labels
@@ -443,4 +460,113 @@ func (r *Runtime) EnsureNetwork(ctx context.Context, name string) error {
 		return nil // created concurrently
 	}
 	return err
+}
+
+// Exec runs a command in a running container and returns its output.
+func (r *Runtime) Exec(ctx context.Context, container, user string, cmd []string) (stdout, stderr []byte, code int, err error) {
+	ex, err := r.cli.ExecCreate(ctx, container, client.ExecCreateOptions{User: user, Cmd: cmd, AttachStdout: true, AttachStderr: true})
+	if err != nil {
+		return nil, nil, -1, err
+	}
+	att, err := r.cli.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return nil, nil, -1, err
+	}
+	defer att.Close()
+	var o, e bytes.Buffer
+	if _, err := stdcopy.StdCopy(&o, &e, io.LimitReader(att.Reader, 32<<20)); err != nil {
+		return o.Bytes(), e.Bytes(), -1, err
+	}
+	ins, err := r.cli.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
+	if err != nil {
+		return o.Bytes(), e.Bytes(), -1, err
+	}
+	return o.Bytes(), e.Bytes(), ins.ExitCode, nil
+}
+
+// EnsureInternalNetwork creates a network with no outside access.
+func (r *Runtime) EnsureInternalNetwork(ctx context.Context, name string) error {
+	if _, err := r.cli.NetworkInspect(ctx, name, client.NetworkInspectOptions{}); err == nil {
+		return nil
+	} else if !cerrdefs.IsNotFound(err) {
+		return err
+	}
+	_, err := r.cli.NetworkCreate(ctx, name, client.NetworkCreateOptions{
+		Driver: "bridge", Internal: true, Labels: map[string]string{"msbx.role": "registry-net"},
+	})
+	if err != nil && cerrdefs.IsConflict(err) {
+		return nil
+	}
+	return err
+}
+
+// Connect attaches a (created, not yet started) container to a network.
+func (r *Runtime) Connect(ctx context.Context, netName, ctr string, aliases ...string) error {
+	_, err := r.cli.NetworkConnect(ctx, netName, client.NetworkConnectOptions{
+		Container: ctr, EndpointConfig: &network.EndpointSettings{Aliases: aliases},
+	})
+	return err
+}
+
+// ServiceSpec is a long-running helper container (the shared registry).
+type ServiceSpec struct {
+	Name       string
+	Image      string
+	Entrypoint []string
+	Cmd        []string
+	User       string
+	Mounts     []mount.Mount
+	Network    string   // first network
+	Aliases    []string // on the first network
+	Extra      []string // further networks
+	Labels     map[string]string
+	MemBytes   int64
+	Pids       int64
+}
+
+func (r *Runtime) StartService(ctx context.Context, s ServiceSpec) error {
+	pids := s.Pids
+	hc := &container.HostConfig{
+		NetworkMode:    container.NetworkMode(s.Network),
+		CapDrop:        []string{"ALL"},
+		SecurityOpt:    []string{"no-new-privileges"},
+		ReadonlyRootfs: true,
+		Tmpfs:          map[string]string{"/tmp": "rw,nosuid,nodev,noexec,size=64m,mode=1777"},
+		Mounts:         s.Mounts,
+		RestartPolicy:  container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
+		Resources:      container.Resources{Memory: s.MemBytes, PidsLimit: &pids},
+	}
+	created, err := r.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name:       s.Name,
+		Config:     &container.Config{Image: s.Image, Entrypoint: s.Entrypoint, Cmd: s.Cmd, User: s.User, Labels: s.Labels},
+		HostConfig: hc,
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+			s.Network: {Aliases: s.Aliases},
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	for _, n := range s.Extra {
+		if err := r.Connect(ctx, n, created.ID); err != nil {
+			_ = r.Remove(ctx, created.ID)
+			return err
+		}
+	}
+	if _, err := r.cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
+		_ = r.Remove(ctx, created.ID)
+		return err
+	}
+	return nil
+}
+
+func (r *Runtime) StartContainer(ctx context.Context, id string) error {
+	_, err := r.cli.ContainerStart(ctx, id, client.ContainerStartOptions{})
+	return err
+}
+
+// WithEntrypoint returns a copy running argv as the entrypoint (tool containers).
+func (s RunnerSpec) WithEntrypoint(argv ...string) RunnerSpec {
+	s.Entrypoint, s.Args = argv, nil
+	return s
 }

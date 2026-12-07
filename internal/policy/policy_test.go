@@ -78,3 +78,30 @@ func TestForbidden(t *testing.T) {
 		t.Error("extra prefix not applied")
 	}
 }
+
+func TestBlockedRegistries(t *testing.T) {
+	preset, _ := ParseRule("pypi.org")
+	preset.Source = "preset:balanced"
+	p := &Policy{}
+	if err := p.Apply(Spec{Open: true, Rules: []Rule{preset}, Blocked: []string{"pypi.org", "registry.npmjs.org"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.MatchHost("pypi.org", 443); ok {
+		t.Error("preset rule allowed a blocked registry")
+	}
+	if p.NameAllowed("registry.npmjs.org") {
+		t.Error("open mode allowed a blocked registry")
+	}
+	if !p.NameAllowed("example.com") {
+		t.Error("open mode broken")
+	}
+	explicit, _ := ParseRule("pypi.org:443")
+	explicit.Source = "config"
+	_ = p.Apply(Spec{Rules: []Rule{explicit}, Blocked: []string{"pypi.org"}})
+	if _, ok := p.MatchHost("pypi.org", 443); !ok {
+		t.Error("explicit rule did not override the block")
+	}
+	if !p.Blocked("files.pypi.org") || p.Blocked("notpypi.org") {
+		t.Error("Blocked subdomain matching")
+	}
+}

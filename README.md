@@ -4,9 +4,11 @@ Run an OCI/Docker image inside a disposable microVM (Cloud Hypervisor on KVM)
 to sandbox autonomous coding agents. The VM stack ships as one container image,
 `msbx-runner`; the `msbx` CLI starts one runner container per VM.
 
-> **Status: phase (a)** — runner image, guest kernel build, hello-world boot
-> with timings. The workspace UX (`msbx`, `msbx shell`, forwards, network
-> policy, registry proxy) lands in later phases. See `docs/DESIGN.md`.
+> **Status: phases (a)–(h)**: boot and timings, image root disks with an
+> overlay, the workspace over virtiofs with uid mapping, persistent sessions,
+> port forwarding, a deny-by-default guest network with policy presets and
+> approvals, and a package-registry proxy with a release-age cooldown.
+> Disks management, suspend/resume and host mode come next. See `docs/DESIGN.md`.
 
 ## Requirements
 - Linux x86_64 with KVM (`/dev/kvm`), your user in the `kvm` group.
@@ -32,6 +34,28 @@ make runner MSBX_CARGO_REGISTRY=http://proxy:8080/cargo/ MSBX_GOPROXY=http://pro
 ```
 
 Integrity does not depend on the mirror (`Cargo.lock` and `go.sum` checksums).
+
+## Everyday use
+
+```sh
+cd ~/src/project         # a git work tree: the workspace
+msbx                     # VM for this workspace (created on first use), attached shell; Ctrl-] d detaches
+msbx shell               # another shell;  msbx exec -- make test  runs a command
+msbx forward 3000        # guest :3000 on host 127.0.0.1:3000
+msbx requests            # what the agent asked to reach;  msbx approve ID
+msbx stop | msbx rm      # shut down (disks kept) | delete
+msbx run IMAGE           # disposable VM from any image (interactive; --once for a command)
+```
+
+The guest sees only the workspace (at the same path as on the host), never
+$HOME or the Docker socket. Its network is deny-by-default (`policies/`
+holds the `locked`, `balanced` and `open` presets).
+npm, pip/uv, Go, cargo and Debian APT go through a shared caching proxy that hides
+versions younger than the cooldown (`registries.cooldown` in `.msbx.yaml`,
+default 3 days, 7 for npm). Direct access to the public registries is blocked.
+`msbx cache ls|purge|reset` manages that cache. `msbx help` lists every command.
+
+Tests (need KVM and Docker): `test/*.sh`, `test/session.py`.
 
 ## Layout
 - `cmd/msbx` host CLI · `cmd/msbx-runner` container entrypoint · `cmd/msbx-init` guest PID 1

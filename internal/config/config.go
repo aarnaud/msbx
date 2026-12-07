@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -20,15 +21,16 @@ import (
 
 // File is the YAML schema (.msbx.yaml and the user config).
 type File struct {
-	Runtime     *string      `yaml:"runtime"`
-	CPUs        *int         `yaml:"cpus"`
-	Memory      *string      `yaml:"memory"` // MiB as a number, or a size: 4096, 4G, 4096M
-	Image       *string      `yaml:"image"`
-	Docker      *bool        `yaml:"docker"`
-	Ports       []string     `yaml:"ports"`
-	AutoForward *AutoForward `yaml:"auto_forward"`
-	Disks       *DiskFile    `yaml:"disks"`
-	Policy      *PolicyFile  `yaml:"policy"`
+	Runtime     *string         `yaml:"runtime"`
+	CPUs        *int            `yaml:"cpus"`
+	Memory      *string         `yaml:"memory"` // MiB as a number, or a size: 4096, 4G, 4096M
+	Image       *string         `yaml:"image"`
+	Docker      *bool           `yaml:"docker"`
+	Ports       []string        `yaml:"ports"`
+	AutoForward *AutoForward    `yaml:"auto_forward"`
+	Disks       *DiskFile       `yaml:"disks"`
+	Policy      *PolicyFile     `yaml:"policy"`
+	Registries  *RegistriesFile `yaml:"registries"`
 }
 
 type DiskFile struct {
@@ -52,6 +54,7 @@ type Config struct {
 	Preset      string
 	Allow       []string // accumulated: user config, then workspace, then flags
 	DNSRefusal  string
+	Registries  Registries
 
 	// Source of each key: "default", "flag", a file path.
 	Sources map[string]string
@@ -89,7 +92,7 @@ func Defaults(h Host) *Config {
 	c := &Config{
 		Runtime: "container", CPUs: cpus, MemoryMiB: mem, Image: "msbx-base",
 		UpperMiB: 50 << 10, DockerMiB: 100 << 10, CacheMiB: 50 << 10,
-		Preset: "balanced", DNSRefusal: "refused",
+		Preset: "balanced", DNSRefusal: "refused", Registries: defaultRegistries(),
 		Sources: map[string]string{},
 	}
 	for _, k := range Keys {
@@ -99,7 +102,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "policy.preset", "policy.allow", "policy.dns_refusal"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -210,6 +213,11 @@ func (c *Config) apply(f *File, src string) error {
 			c.DNSRefusal, c.Sources["policy.dns_refusal"] = *pf.DNSRefusal, src
 		}
 	}
+	if f.Registries != nil {
+		if err := c.applyRegistries(f.Registries, src); err != nil {
+			return err
+		}
+	}
 	if d := f.Disks; d != nil {
 		for _, x := range []struct {
 			v   *string
@@ -261,6 +269,16 @@ func (c *Config) Value(key string) string {
 		return "[" + strings.Join(c.Allow, ", ") + "]"
 	case "policy.dns_refusal":
 		return c.DNSRefusal
+	case "registries.enabled":
+		return strconv.FormatBool(c.Registries.Enabled)
+	case "registries.cooldown":
+		return c.Registries.CooldownText()
+	case "registries.cache":
+		s := "max " + c.Registries.CacheMaxSize
+		if c.Registries.CacheMaxAge != "" {
+			s += ", unused for " + c.Registries.CacheMaxAge
+		}
+		return s
 	}
 	return ""
 }
@@ -386,4 +404,112 @@ type PolicyFile struct {
 	Preset     *string  `yaml:"preset"`      // locked, balanced, open
 	Allow      []string `yaml:"allow"`       // extra rules: host, *.host, host:port, cidr:port
 	DNSRefusal *string  `yaml:"dns_refusal"` // refused (default) or nxdomain
+}
+
+// RegistriesFile is the `registries:` section.
+type RegistriesFile struct {
+	Enabled  *bool              `yaml:"enabled"`
+	Cooldown *CooldownFile      `yaml:"cooldown"`
+	Cache    *RegistryCacheFile `yaml:"cache"`
+}
+
+type CooldownFile struct {
+	Default    *string           `yaml:"default"`
+	Ecosystems map[string]string `yaml:"ecosystems"`
+	Packages   map[string]string `yaml:"packages"` // PURL -> duration ("0" exempts)
+}
+
+type RegistryCacheFile struct {
+	MaxSize *string `yaml:"max_size"`
+	MaxAge  *string `yaml:"max_age"`
+}
+
+// Registries is the effective registry-front configuration.
+type Registries struct {
+	Enabled            bool
+	CooldownDefault    string
+	CooldownEcosystems map[string]string
+	CooldownPackages   map[string]string
+	CacheMaxSize       string
+	CacheMaxAge        string
+}
+
+func defaultRegistries() Registries {
+	return Registries{
+		Enabled: true, CooldownDefault: "3d",
+		CooldownEcosystems: map[string]string{"npm": "7d"},
+		CooldownPackages:   map[string]string{},
+		CacheMaxSize:       "20GB",
+	}
+}
+
+var durRe = regexp.MustCompile(`^(0|[0-9]+(h|d|w))$`)
+
+func (c *Config) applyRegistries(r *RegistriesFile, src string) error {
+	if r.Enabled != nil {
+		c.Registries.Enabled, c.Sources["registries.enabled"] = *r.Enabled, src
+	}
+	if cd := r.Cooldown; cd != nil {
+		if cd.Default != nil {
+			if !durRe.MatchString(*cd.Default) {
+				return fmt.Errorf("registries.cooldown.default (%s): %q is not like 3d, 12h, 1w or 0", src, *cd.Default)
+			}
+			c.Registries.CooldownDefault, c.Sources["registries.cooldown"] = *cd.Default, src
+		}
+		for k, v := range cd.Ecosystems {
+			if !durRe.MatchString(v) {
+				return fmt.Errorf("registries.cooldown.ecosystems.%s (%s): %q is not a duration", k, src, v)
+			}
+			c.Registries.CooldownEcosystems[k] = v
+			c.Sources["registries.cooldown"] = src
+		}
+		for k, v := range cd.Packages {
+			if !strings.HasPrefix(k, "pkg:") || !durRe.MatchString(v) {
+				return fmt.Errorf("registries.cooldown.packages (%s): want PURL: duration, got %q: %q", src, k, v)
+			}
+			c.Registries.CooldownPackages[k] = v
+			c.Sources["registries.cooldown"] = src
+		}
+	}
+	if cc := r.Cache; cc != nil {
+		if cc.MaxSize != nil {
+			c.Registries.CacheMaxSize, c.Sources["registries.cache"] = *cc.MaxSize, src
+		}
+		if cc.MaxAge != nil {
+			if !durRe.MatchString(*cc.MaxAge) {
+				return fmt.Errorf("registries.cache.max_age (%s): %q is not a duration", src, *cc.MaxAge)
+			}
+			c.Registries.CacheMaxAge, c.Sources["registries.cache"] = *cc.MaxAge, src
+		}
+	}
+	return nil
+}
+
+// CooldownText describes the cooldown for humans and agents.
+func (r Registries) CooldownText() string {
+	if !r.Enabled {
+		return "no cooldown (registry front disabled)"
+	}
+	s := humanDur(r.CooldownDefault)
+	var ex []string
+	for k, v := range r.CooldownEcosystems {
+		ex = append(ex, humanDur(v)+" for "+k)
+	}
+	sort.Strings(ex)
+	if len(ex) > 0 {
+		s += " (" + strings.Join(ex, ", ") + ")"
+	}
+	return s
+}
+
+func humanDur(d string) string {
+	if d == "0" {
+		return "no cooldown"
+	}
+	n, unit := d[:len(d)-1], d[len(d)-1:]
+	w := map[string]string{"h": "hours", "d": "days", "w": "weeks"}[unit]
+	if n == "1" {
+		w = strings.TrimSuffix(w, "s")
+	}
+	return n + " " + w
 }

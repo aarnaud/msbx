@@ -29,9 +29,34 @@ type Rule struct {
 // Policy is safe for concurrent use; rules can be replaced at runtime
 // (approvals, phase g).
 type Policy struct {
-	mu    sync.RWMutex
-	rules []Rule
-	open  bool // any public destination (the "open" preset)
+	mu      sync.RWMutex
+	rules   []Rule
+	open    bool     // any public destination (the "open" preset)
+	blocked []string // hosts (and subdomains) only explicit rules can allow
+}
+
+// explicit: rules a human added for this workspace (config, host-side
+// allow, approvals), as opposed to presets or open mode.
+func (r Rule) explicit() bool {
+	return r.Source != "" && !strings.HasPrefix(r.Source, "preset:")
+}
+
+// Blocked reports whether host is on the blocked list (package registries
+// when the registry front is enabled).
+func (p *Policy) Blocked(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.isBlocked(host)
+}
+
+func (p *Policy) isBlocked(host string) bool {
+	for _, b := range p.blocked {
+		if host == b || strings.HasSuffix(host, "."+b) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetOpen switches the open mode (every name and address matches; the
@@ -124,12 +149,13 @@ func (p *Policy) MatchHost(host string, port int) (Rule, bool) {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	blocked := p.isBlocked(host)
 	for _, r := range p.rules {
-		if r.Host != "" && hostMatches(r.Host, host) && r.portOK(port) {
+		if r.Host != "" && hostMatches(r.Host, host) && r.portOK(port) && (!blocked || r.explicit()) {
 			return r, true
 		}
 	}
-	if p.open {
+	if p.open && !blocked {
 		return openRule, true
 	}
 	return Rule{}, false
@@ -140,11 +166,12 @@ func (p *Policy) NameAllowed(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if p.open {
+	blocked := p.isBlocked(host)
+	if p.open && !blocked {
 		return true
 	}
 	for _, r := range p.rules {
-		if r.Host != "" && hostMatches(r.Host, host) {
+		if r.Host != "" && hostMatches(r.Host, host) && (!blocked || r.explicit()) {
 			return true
 		}
 	}
@@ -258,8 +285,9 @@ func (r Rule) MarshalJSON() ([]byte, error) {
 // Spec is a complete policy as exchanged between the CLI, the runner and
 // netd.
 type Spec struct {
-	Open  bool   `json:"open,omitempty"`
-	Rules []Rule `json:"rules"`
+	Open    bool     `json:"open,omitempty"`
+	Rules   []Rule   `json:"rules"`
+	Blocked []string `json:"blocked,omitempty"` // only explicit rules can allow these hosts
 }
 
 // Apply replaces the policy with spec.
@@ -267,8 +295,15 @@ func (p *Policy) Apply(spec Spec) error {
 	if err := p.Set(spec.Rules); err != nil {
 		return err
 	}
-	p.SetOpen(spec.Open)
+	p.mu.Lock()
+	p.open, p.blocked = spec.Open, append([]string(nil), spec.Blocked...)
+	p.mu.Unlock()
 	return nil
 }
 
-func (p *Policy) Spec() Spec { return Spec{Open: p.Open(), Rules: p.Rules()} }
+func (p *Policy) Spec() Spec {
+	p.mu.RLock()
+	b := append([]string(nil), p.blocked...)
+	p.mu.RUnlock()
+	return Spec{Open: p.Open(), Rules: p.Rules(), Blocked: b}
+}

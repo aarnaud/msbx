@@ -1,5 +1,0 @@
-# Written by msbx: image references pinned to the digest they first resolved to.
-# Commit this file; delete an entry to re-resolve it.
-images:
-    agents-sandbox-agent:latest: sha256:14ef397139c2b72b03e42f2a2310776e5e5b7238edd2bc68cf7647caa274cd66
-    msbx-base: sha256:d6462e448860235ee6e0c200798a9ab3c52926396f9292df6dba905bd03a69f7

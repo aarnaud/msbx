@@ -46,7 +46,7 @@ func newAccessCtl(baseJSON, auditPath string) (*accessCtl, error) {
 }
 
 func (a *accessCtl) spec() policy.Spec {
-	sp := policy.Spec{Open: a.base.Open, Rules: append([]policy.Rule{}, a.base.Rules...)}
+	sp := policy.Spec{Open: a.base.Open, Blocked: a.base.Blocked, Rules: append([]policy.Rule{}, a.base.Rules...)}
 	sp.Rules = append(sp.Rules, a.store.Grants()...)
 	return sp
 }

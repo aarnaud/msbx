@@ -46,6 +46,7 @@ type bootOptions struct {
 	policyJSON  string
 	nxdomain    bool
 	auditPath   string
+	registry    string
 	guestUID    int
 	guestGID    int
 	consoleLog  string
@@ -88,6 +89,7 @@ func boot(args []string) (rep bootReport) {
 	fs.StringVar(&o.policyJSON, "policy", "{}", "egress policy (JSON policy.Spec)")
 	fs.BoolVar(&o.nxdomain, "nxdomain", false, "DNS: NXDOMAIN instead of REFUSED for names outside the policy")
 	fs.StringVar(&o.auditPath, "audit", "", "policy audit log (JSON lines; requests and decisions)")
+	fs.StringVar(&o.registry, "registry", "", "registry proxy URL (enables the registry front on the tap)")
 	fs.IntVar(&o.guestUID, "guest-uid", -1, "uid of the guest user (for virtiofsd uid translation)")
 	fs.IntVar(&o.guestGID, "guest-gid", -1, "gid of the guest user (for virtiofsd gid translation)")
 	fs.StringVar(&o.consoleLog, "console-log", "", "guest console log (default <run-dir>/console.log)")
@@ -162,7 +164,7 @@ func boot(args []string) (rep bootReport) {
 		if err != nil {
 			return fail(fmt.Errorf("network: %w", err))
 		}
-		nd, ready, err := startNetd(o.policyJSON, o.nxdomain, nflogFD)
+		nd, ready, err := startNetd(o.policyJSON, o.nxdomain, nflogFD, o.registry)
 		unix.Close(nflogFD)
 		if err != nil {
 			return fail(fmt.Errorf("netd: %w", err))

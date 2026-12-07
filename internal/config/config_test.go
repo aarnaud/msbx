@@ -102,3 +102,24 @@ func TestAutoForward(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistries(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ws := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("registries:\n  cooldown:\n    packages:\n      pkg:npm/lodash: \"0\"\n    ecosystems:\n      pypi: 5d\n"), 0o644))
+	c, err := Load(Host{CPUs: 4, MemMiB: 8192}, ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := c.Registries
+	if !r.Enabled || r.CooldownDefault != "3d" || r.CooldownEcosystems["npm"] != "7d" || r.CooldownEcosystems["pypi"] != "5d" || r.CooldownPackages["pkg:npm/lodash"] != "0" {
+		t.Fatalf("%+v", r)
+	}
+	if got := r.CooldownText(); got != "3 days (5 days for pypi, 7 days for npm)" {
+		t.Fatalf("%q", got)
+	}
+	must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("registries:\n  cooldown:\n    packages:\n      lodash: 0\n"), 0o644))
+	if _, err := Load(Host{CPUs: 4, MemMiB: 8192}, ws, nil); err == nil {
+		t.Fatal("non-PURL package key accepted")
+	}
+}

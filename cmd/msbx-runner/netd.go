@@ -57,6 +57,7 @@ func netdMain(args []string) {
 	nx := fs.Bool("nxdomain", false, "answer NXDOMAIN (not REFUSED) for names outside the policy")
 	nflogFD := fs.Int("nflog-fd", -1, "NFLOG netlink socket set up by the runner")
 	readyFD := fs.Int("ready-fd", -1, "pipe to close once listening")
+	regUp := fs.String("registry-upstream", "", "registry proxy URL; enables the front on the tap")
 	_ = fs.Parse(args)
 
 	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, "msbx-netd: "+f+"\n", a...) }
@@ -111,6 +112,14 @@ func netdMain(args []string) {
 	if err != nil {
 		logf("control: %v", err)
 		os.Exit(1)
+	}
+	if *regUp != "" {
+		frontLn, err := net.Listen("tcp", net.JoinHostPort(ip.String(), fmt.Sprint(frontPort)))
+		if err != nil {
+			logf("registry front: %v", err)
+			os.Exit(1)
+		}
+		go func() { errc <- d.serveFront(frontLn, *regUp) }()
 	}
 	go func() { errc <- d.serveProxy(proxyLn) }()
 	go func() { errc <- d.serveDNS(dnsUDP, dnsTCP) }()
@@ -296,6 +305,9 @@ func (d *netd) decide(sn sniff.Result, ip netip.Addr, port int) (string, string)
 	if name != "" {
 		rule, ok := d.pol.MatchHost(name, port)
 		if !ok {
+			if d.pol.Blocked(name) {
+				return "", fmt.Sprintf("%s is a package registry: installs go through the msbx registry front (http://%s:%d), direct access is blocked", name, d.tapIP, frontPort)
+			}
 			return "", fmt.Sprintf("host %s:%d not in policy", name, port)
 		}
 		if why, bad := netsec.Forbidden(ip, d.extra...); bad && !rule.AllowPrivate {

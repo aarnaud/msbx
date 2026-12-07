@@ -22,6 +22,7 @@ import (
 	"msbx/internal/dockerrt"
 	"msbx/internal/imgstore"
 	"msbx/internal/proto"
+	"msbx/internal/registry"
 	"msbx/internal/workspace"
 )
 
@@ -301,6 +302,18 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	var extraNets []string
+	if runCfg.Registries.Enabled {
+		if err := registry.Ensure(ctx, rt, st.DataDir, *runnerImage, runCfg.Registries); err != nil {
+			return 1, fmt.Errorf("registry proxy: %w", err)
+		}
+		if err := registry.WaitHealthy(ctx, rt, 30*time.Second); err != nil {
+			return 1, err
+		}
+		gcfg.Registry = registry.FrontURL
+		gcfgJSON, _ = json.Marshal(gcfg)
+		extraNets = []string{registry.Network}
+	}
 	binds := []mount.Mount{
 		{Type: mount.TypeBind, Source: rf.Path, Target: rf.Path, ReadOnly: true},
 		{Type: mount.TypeBind, Source: vmDir, Target: vmDir},
@@ -315,18 +328,19 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 	}
 	t0 := time.Now()
 	out, errOut, code, err := rt.Run(ctx, dockerrt.RunnerSpec{
-		Name:         "msbx-run-" + id,
-		Image:        *runnerImage,
-		RunDir:       runDir,
-		CapAdd:       []string{"SETUID", "SETGID"},
-		GroupAdd:     []string{strconv.Itoa(hostGID)},
-		CPUs:         float64(*cpus),
-		MemBytes:     (*memMiB + 256) << 20,
-		Pids:         256,
-		Network:      dockerrt.EgressNetwork,
-		GuestNetwork: true,
-		Labels:       map[string]string{"msbx.role": "run"},
-		Binds:        binds,
+		Name:          "msbx-run-" + id,
+		Image:         *runnerImage,
+		RunDir:        runDir,
+		CapAdd:        []string{"SETUID", "SETGID"},
+		GroupAdd:      []string{strconv.Itoa(hostGID)},
+		CPUs:          float64(*cpus),
+		MemBytes:      (*memMiB + 256) << 20,
+		Pids:          256,
+		Network:       dockerrt.EgressNetwork,
+		ExtraNetworks: extraNets,
+		GuestNetwork:  true,
+		Labels:        map[string]string{"msbx.role": "run"},
+		Binds:         binds,
 		Args: append([]string{"boot",
 			"--image-disk", rf.Path, "--upper-disk", upper,
 			"--upper-size-mib", strconv.FormatInt(*upperMiB, 10),

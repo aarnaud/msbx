@@ -28,6 +28,7 @@ import (
 	"msbx/internal/lockfile"
 	"msbx/internal/policy"
 	"msbx/internal/proto"
+	"msbx/internal/registry"
 	"msbx/internal/workspace"
 	"msbx/policies"
 )
@@ -199,7 +200,16 @@ func (e *vmEnv) resolveImage(ctx context.Context) (*dockerrt.ImageInfo, error) {
 		return nil, fmt.Errorf("%s: %w", lockfile.Name, err)
 	}
 	if pinned, ok := lock.Images[ref]; ok {
-		return e.store.Resolve(ctx, pinned)
+		img, err := e.store.Resolve(ctx, pinned)
+		if !errors.Is(err, dockerrt.ErrImageNotFound) {
+			return img, err
+		}
+		if ref != baseimage.Tag && ref != "msbx-base" {
+			return nil, fmt.Errorf("%s is pinned in %s to %s, which is not on this Docker host (removed, or a local image that was rebuilt). Pull that digest, or delete the entry to re-resolve %s", ref, lockfile.Name, pinned, ref)
+		}
+		// msbx-base is built by msbx itself: a rebuild changes its ID.
+		fmt.Fprintf(os.Stderr, "msbx: msbx-base was rebuilt since it was pinned (%s), re-resolving\n", pinned)
+		delete(lock.Images, ref)
 	}
 	img, err := e.store.Resolve(ctx, ref)
 	if errors.Is(err, dockerrt.ErrImageNotFound) || (err != nil && ref == "msbx-base") {
@@ -270,6 +280,17 @@ func (e *vmEnv) start(ctx context.Context) error {
 	if spec, err := effectiveSpec(e.cfg, e.vmDir); err == nil {
 		gcfg.AgentsMD = agentsmd.Render(e.ws, spec, cooldownText(e.cfg))
 	}
+	var extraNets []string
+	if e.cfg.Registries.Enabled {
+		if err := registry.Ensure(ctx, e.rt, e.store.DataDir, e.runnerImage, e.cfg.Registries); err != nil {
+			return fmt.Errorf("registry proxy: %w", err)
+		}
+		if err := registry.WaitHealthy(ctx, e.rt, 30*time.Second); err != nil {
+			return err
+		}
+		gcfg.Registry = registry.FrontURL
+		extraNets = []string{registry.Network}
+	}
 	gcfgJSON, _ := json.Marshal(gcfg)
 	hostUID, hostGID := hostIDs(e.info)
 	netArgs, err := e.networkArgs(ctx)
@@ -277,16 +298,17 @@ func (e *vmEnv) start(ctx context.Context) error {
 		return err
 	}
 	_, err = e.rt.StartDetached(ctx, dockerrt.RunnerSpec{
-		Name:         containerName(e.id),
-		Image:        e.runnerImage,
-		RunDir:       e.runDir,
-		CapAdd:       []string{"SETUID", "SETGID"},
-		GroupAdd:     []string{strconv.Itoa(hostGID)},
-		CPUs:         float64(e.cfg.CPUs),
-		MemBytes:     (e.cfg.MemoryMiB + 256) << 20,
-		Pids:         256,
-		Network:      dockerrt.EgressNetwork,
-		GuestNetwork: true,
+		Name:          containerName(e.id),
+		Image:         e.runnerImage,
+		RunDir:        e.runDir,
+		CapAdd:        []string{"SETUID", "SETGID"},
+		GroupAdd:      []string{strconv.Itoa(hostGID)},
+		CPUs:          float64(e.cfg.CPUs),
+		MemBytes:      (e.cfg.MemoryMiB + 256) << 20,
+		Pids:          256,
+		Network:       dockerrt.EgressNetwork,
+		ExtraNetworks: extraNets,
+		GuestNetwork:  true,
 		Labels: map[string]string{
 			"msbx.role": "vm", "msbx.id": e.id, "msbx.workspace": e.ws, "msbx.image": img.ID,
 		},
@@ -413,6 +435,9 @@ func runnerPolicyArgs(cfg *config.Config, vmDir string) ([]string, error) {
 	if cfg.DNSRefusal == "nxdomain" {
 		args = append(args, "--nxdomain")
 	}
+	if cfg.Registries.Enabled {
+		args = append(args, "--registry", registry.Upstream)
+	}
 	return args, nil
 }
 
@@ -434,7 +459,22 @@ func effectiveSpec(cfg *config.Config, vmDir string) (policy.Spec, error) {
 		r.Source = "config"
 		rules = append(rules, r)
 	}
-	return policy.Spec{Open: open, Rules: rules}, nil
+	spec := policy.Spec{Open: open, Rules: rules}
+	if cfg.Registries.Enabled {
+		// Direct access to the upstream registries is removed: preset rules
+		// for them are dropped, open mode does not cover them, only an
+		// explicit rule (config, approval) can still allow one.
+		spec.Blocked = registry.Hosts
+		kept := spec.Rules[:0]
+		for _, r := range spec.Rules {
+			if strings.HasPrefix(r.Source, "preset:") && r.Host != "" && registry.IsRegistryHost(strings.TrimPrefix(r.Host, "*.")) {
+				continue
+			}
+			kept = append(kept, r)
+		}
+		spec.Rules = kept
+	}
+	return spec, nil
 }
 
 const workspaceGrantsFile = "approved-workspace.json"
@@ -473,4 +513,4 @@ func addWorkspaceGrant(vmDir string, r policy.Rule) error {
 
 // cooldownText: what the agent instructions say about the registry cooldown
 // (phase h makes it configurable).
-func cooldownText(cfg *config.Config) string { return "3 days (7 days for npm)" }
+func cooldownText(cfg *config.Config) string { return cfg.Registries.CooldownText() }

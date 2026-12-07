@@ -812,3 +812,94 @@ written to the workspace; `msbx init --agents-file` does that on request
 - the balanced preset allows the code host.
 
 The other suites still pass: network 27, forward 22, workspace 14, session 16.
+
+## 13. Package registry with cooldown (phase h)
+
+### Shape
+```
+guest npm/pip/uv/go/cargo/apt ──► 10.233.0.1:8080 (netd "front", per VM)
+                                     │ GET/HEAD, /npm/ /pypi/ /go/ /cargo/ /debian/ only
+                                     ▼
+                          msbx-registry:8080 (one per host, internal network msbx-registry)
+                                     │ git-pkgs/proxy 0.12.0, cooldown, cache on msbx-registry-cache
+                                     ▼ msbx-egress
+                               upstream registries
+```
+- **One shared proxy per host**, not one per VM. The cache is the point
+  (the second VM's `pip download` is served from it), and the proxy holds no
+  per-VM secret. Isolation between VMs comes from the front: each guest
+  can only read. A guest cannot purge, mirror, read stats or write.
+- The proxy runs the pinned binary from the runner image as msbx-proxy
+  (10003), with no capabilities, a read-only root, 1 GiB and 512 pids. The config
+  is rendered by `msbx` into `<data>/registry/config.yaml` and bind-mounted
+  read-only. A hash of the config and the image ID labels the container, and a
+  change recreates it.
+- **The front** (netd, `cmd/msbx-runner/netd_front.go`) is a reverse proxy.
+  It refuses anything other than GET/HEAD and any path outside the ecosystem
+  prefixes (traversal included), with 403. If the proxy is down it returns 503. The
+  nftables `{{FRONT}}` rule accepts guest → 10.233.0.1:8080 before the
+  transparent-proxy redirect. The proxy's `base_url` is the front, so the
+  download URLs it rewrites (npm tarballs, PyPI files, crates) come back
+  through the front.
+- **Enforcement:** `registry.Hosts` (registry.npmjs.org, pypi.org,
+  files.pythonhosted.org, proxy.golang.org, sum.golang.org, index.crates.io,
+  static.crates.io, deb.debian.org, security.debian.org, …) form
+  `policy.Spec.Blocked`. They are refused even under the open preset, with the reason
+  "package registry: use the msbx registry front", and preset rules for
+  them are dropped. An explicit host-side `msbx allow` overrides a block
+  (an informed human choice). The Go checksum database goes through the
+  front (`/go/sumdb/`), so `GONOSUMDB` is never needed.
+- **The guest is pointed at the front** (`internal/regguest`): through env
+  (`npm_config_registry`, `PIP_INDEX_URL`, `UV_DEFAULT_INDEX`,
+  `GOPROXY=<front>/go,off`); through system files (`/etc/npmrc`,
+  `/etc/pip.conf`, Debian APT sources rewritten, other archives left alone);
+  and through per-user `~/.cargo/config.toml` (source replacement) unless one exists.
+- **Cooldown:** `registries.cooldown` in config (default 3d, per
+  ecosystem overrides). The proxy hides versions younger than the cooldown
+  from metadata and refuses their downloads. **Caveat:** the proxy is shared, so the
+  cooldown (and cache size) is host-wide. A VM started with different
+  registry settings while other VMs are running does not recreate the proxy
+  (that would cut their downloads and change their cooldown under them):
+  `msbx` warns and keeps the running settings. They apply once no VM is
+  running, or after `msbx cache reset`. A crash-looping proxy is always
+  recreated.
+
+### Cache commands
+- `msbx cache ls` reads the proxy's SQLite database read-only
+  (`sqlite3 -readonly -json`, run inside the proxy container).
+- `msbx cache purge [--ecosystem] [--package PURL] [--older-than]` deletes
+  through the proxy's own `DELETE /api/cache/...` (`cache_delete: true`). That API is
+  reachable only from inside the proxy container (`msbx-runner regctl`), never
+  through the front.
+- `msbx cache reset` stops the proxy, wipes the volume as the proxy uid
+  and restarts. Running VMs keep working: their fronts reconnect.
+- purge and reset take a host lock and ask for confirmation unless given `--yes`.
+
+### Findings
+- **The runner image had no CA certificates.** It had never needed them (CH,
+  virtiofsd and netd make no TLS connections), but the proxy cannot reach any
+  upstream over HTTPS without them. `ca-certificates` was added.
+- **Scoped npm packages** use `%2f` in the path. The front must not decode or
+  reject it.
+- **The cache volume's ownership.** Docker seeds a named volume from the
+  image only on its first mount by a container whose image has content
+  there. A volume created any other way has a root-owned root, and the proxy
+  crash-looped on "unable to open database file". `registry.PrepareVolume`
+  now runs a one-shot root container with CHOWN/FOWNER only and no network,
+  which chowns the volume's top directory before each proxy start.
+- **The container name resolves on every network.** Runners first dialed
+  `msbx-registry`, which Docker DNS answered with the proxy's address on
+  msbx-egress. ICC is off there, so every connection hung. The front
+  returned 503 for every request, while the proxy's own health check (in-container)
+  passed. Runners now dial the alias `proxy.msbx-registry.internal`, which
+  exists only on the internal network. The container's config hash
+  includes a spec version, so a changed container spec recreates the proxy.
+- **The proxy ignores unknown ecosystem keys.** Its Go key is `golang`. With
+  `go: 7d`, Go silently fell back to the 3-day default, and a 6-day-old
+  version was listed and downloadable. `RenderConfig` now maps msbx names
+  to the proxy's. Verified: the version is gone from `@v/list`, `@latest` returns the
+  previous version, and the `.zip` gets a 403. Caveat (upstream): Go's age is the
+  tagged commit's time, not when the tag was pushed.
+- **Cargo needs a writable `CARGO_HOME`.** The init created `~/.cargo` as root to
+  write the source replacement, and `cargo fetch` then failed. Directories the init
+  creates there now belong to the user.

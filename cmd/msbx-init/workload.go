@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"msbx/internal/proto"
+	"msbx/internal/regguest"
 )
 
 const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -69,6 +70,12 @@ func buildEnv(cfg *proto.GuestConfig) []string {
 	}
 	for _, kv := range cfg.Env {
 		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+			set(k, v)
+		}
+	}
+	if cfg.Registry != "" {
+		for _, kv := range regguest.Env(cfg.Registry) {
+			k, v, _ := strings.Cut(kv, "=")
 			set(k, v)
 		}
 	}

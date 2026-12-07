@@ -1,3 +1,4 @@
 bin/
 build/
 local.mk
+/.msbx.lock

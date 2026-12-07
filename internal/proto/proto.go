@@ -80,6 +80,10 @@ type GuestConfig struct {
 	// AgentsMD: instructions for coding agents, written to
 	// /etc/msbx/AGENTS.md and linked from the guest user's home.
 	AgentsMD string `json:"agents_md,omitempty"`
+
+	// Registry: URL of the registry front; package managers are pointed at
+	// it (env + config files). Empty: front disabled.
+	Registry string `json:"registry,omitempty"`
 }
 
 // WorkspaceTag is the virtiofs tag of the workspace share.

@@ -62,6 +62,9 @@ func main() {
 	case "netd":
 		netdMain(args)
 		return
+	case "regctl":
+		regctlMain(args)
+		return
 	default:
 		fmt.Fprintf(os.Stderr, "msbx-runner: unknown command %q\n", cmd)
 		os.Exit(2)
