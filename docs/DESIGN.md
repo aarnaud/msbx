@@ -1474,7 +1474,7 @@ Modelled on the agents-sandbox dev container (`agent/Dockerfile` there), adapted
   - Claude Code 2.1.332 and claude-agent-acp 0.113.0;
   - TypeScript 7.0.2 and pyright 1.1.414, unpinned and taken through the registry's cooldown;
   - rustup 1.29.3;
-  - `--with k8s`: kubectl v1.37.3, helm v4.3.2 (v4.3.3 is a day old) and kustomize v5.8.3,
+  - `--with k8s`: kubectl v1.37.3, helm v4.3.3 (chosen by hand, inside the 7-day window) and kustomize v5.8.3,
     sha256-checked against the checksums published on `dl.k8s.io`, `get.helm.sh` and GitHub.
     The downloads retry (`curl --retry 3 --retry-all-errors`): the first connection from a
     fresh build container to helm's CDN was reset now and then.
