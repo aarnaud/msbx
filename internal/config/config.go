@@ -20,14 +20,14 @@ import (
 
 // File is the YAML schema (.msbx.yaml and the user config).
 type File struct {
-	Runtime     *string   `yaml:"runtime"`
-	CPUs        *int      `yaml:"cpus"`
-	Memory      *string   `yaml:"memory"` // MiB as a number, or a size: 4096, 4G, 4096M
-	Image       *string   `yaml:"image"`
-	Docker      *bool     `yaml:"docker"`
-	Ports       []string  `yaml:"ports"`
-	AutoForward *bool     `yaml:"auto_forward"`
-	Disks       *DiskFile `yaml:"disks"`
+	Runtime     *string      `yaml:"runtime"`
+	CPUs        *int         `yaml:"cpus"`
+	Memory      *string      `yaml:"memory"` // MiB as a number, or a size: 4096, 4G, 4096M
+	Image       *string      `yaml:"image"`
+	Docker      *bool        `yaml:"docker"`
+	Ports       []string     `yaml:"ports"`
+	AutoForward *AutoForward `yaml:"auto_forward"`
+	Disks       *DiskFile    `yaml:"disks"`
 }
 
 type DiskFile struct {
@@ -44,7 +44,7 @@ type Config struct {
 	Image       string
 	Docker      bool
 	Ports       []string
-	AutoForward bool
+	AutoForward []string // port ranges ("3000-3999", "8080"); empty = off
 	UpperMiB    int64
 	DockerMiB   int64
 	CacheMiB    int64
@@ -173,7 +173,12 @@ func (c *Config) apply(f *File, src string) error {
 		c.Ports, c.Sources["ports"] = f.Ports, src
 	}
 	if f.AutoForward != nil {
-		c.AutoForward, c.Sources["auto_forward"] = *f.AutoForward, src
+		for _, r := range f.AutoForward.Ranges {
+			if _, _, err := ParseRange(r); err != nil {
+				return fmt.Errorf("auto_forward (%s): %w", src, err)
+			}
+		}
+		c.AutoForward, c.Sources["auto_forward"] = f.AutoForward.Ranges, src
 	}
 	if d := f.Disks; d != nil {
 		for _, x := range []struct {
@@ -210,7 +215,10 @@ func (c *Config) Value(key string) string {
 	case "ports":
 		return "[" + strings.Join(c.Ports, ", ") + "]"
 	case "auto_forward":
-		return strconv.FormatBool(c.AutoForward)
+		if len(c.AutoForward) == 0 {
+			return "false"
+		}
+		return "[" + strings.Join(c.AutoForward, ", ") + "]"
 	case "disks.upper":
 		return FormatMiB(c.UpperMiB)
 	case "disks.docker":
@@ -288,4 +296,51 @@ func SortedKeys(m map[string]string) []string {
 	}
 	sort.Strings(k)
 	return k
+}
+
+// AutoForward is `auto_forward: false` or a list of ports / port ranges
+// (`[3000-3999, 8080]`). `true` is refused: auto-forwarding is opt-in per
+// range, never everything.
+type AutoForward struct{ Ranges []string }
+
+func (a *AutoForward) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		var b bool
+		if err := n.Decode(&b); err != nil {
+			return fmt.Errorf("auto_forward: false or a list of ports/ranges")
+		}
+		if b {
+			return fmt.Errorf("auto_forward: true is not accepted, list the port ranges (e.g. [3000-3999])")
+		}
+		a.Ranges = nil
+		return nil
+	case yaml.SequenceNode:
+		var items []string
+		if err := n.Decode(&items); err != nil {
+			return err
+		}
+		a.Ranges = items
+		return nil
+	}
+	return fmt.Errorf("auto_forward: false or a list of ports/ranges")
+}
+
+// ParseRange accepts "8080" or "3000-3999".
+func ParseRange(s string) (int, int, error) {
+	lo, hi, isRange := strings.Cut(strings.TrimSpace(s), "-")
+	l, err := strconv.Atoi(strings.TrimSpace(lo))
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid port range %q", s)
+	}
+	h := l
+	if isRange {
+		if h, err = strconv.Atoi(strings.TrimSpace(hi)); err != nil {
+			return 0, 0, fmt.Errorf("invalid port range %q", s)
+		}
+	}
+	if l < 1 || h > 65535 || l > h {
+		return 0, 0, fmt.Errorf("invalid port range %q", s)
+	}
+	return l, h, nil
 }

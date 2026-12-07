@@ -167,5 +167,17 @@ except subprocess.TimeoutExpired:
     out = ""
 check("SIGINT forwarded to the remote command", "armed" in line and "GOT-INT" in out and p.returncode == 9, f"{line!r} {out!r} rc={p.returncode}")
 
+# 10. New guest listener: one-line notice in the attached terminal.
+t6 = Term([*FLAGS])
+t6.expect("Ctrl-] d to detach")
+subprocess.run(["go", "build", "-o", os.path.join(os.getcwd(), ".fwdbench"), "./test/tools/fwdbench"],
+               cwd=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), env={**os.environ, "CGO_ENABLED": "0"}, check=True)
+t6.send("./.fwdbench server 127.0.0.1:3777 2>/dev/null &\r")
+ok = t6.expect("guest is listening on :3777", timeout=12)
+check("notice in the attached terminal for a new guest port", ok, t6.buf.decode(errors="replace"))
+t6.send("kill %1 2>/dev/null; exit\r")
+t6.wait()
+os.remove(os.path.join(os.getcwd(), ".fwdbench"))
+
 print(f"---- {sum(results)} passed, {len(results) - sum(results)} failed")
 sys.exit(0 if all(results) else 1)

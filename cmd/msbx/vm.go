@@ -284,6 +284,8 @@ func (e *vmEnv) start(ctx context.Context) error {
 	if err := e.waitReady(ctx, containerName(e.id), 60*time.Second); err != nil {
 		return err
 	}
+	// A host daemon left from an earlier run of this VM keeps its forwards
+	// (they reach the new VM through the same run dir path).
 	if os.Getenv("MSBX_TIMINGS") != "" {
 		if r, err := control(e.runDir, "status", 2*time.Second); err == nil {
 			b, _ := json.Marshal(r.TimingsMs)

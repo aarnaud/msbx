@@ -80,3 +80,25 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestAutoForward(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for body, want := range map[string]string{
+		"auto_forward: false\n":             "false",
+		"auto_forward: [3000-3999, 8080]\n": "[3000-3999, 8080]",
+	} {
+		ws := t.TempDir()
+		must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte(body), 0o644))
+		c, err := Load(Host{CPUs: 4, MemMiB: 8192}, ws, nil)
+		if err != nil || c.Value("auto_forward") != want {
+			t.Errorf("%q: %v %v", body, c, err)
+		}
+	}
+	for _, body := range []string{"auto_forward: true\n", "auto_forward: [9000-80]\n", "auto_forward: [x]\n"} {
+		ws := t.TempDir()
+		must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte(body), 0o644))
+		if _, err := Load(Host{CPUs: 4, MemMiB: 8192}, ws, nil); err == nil {
+			t.Errorf("%q accepted", body)
+		}
+	}
+}

@@ -44,6 +44,7 @@ const (
 	OpEOF      = "eof"      // in-stream: close the session's stdin (non-tty)
 	OpPoweroff = "poweroff" // stop every process, sync, power off
 	OpSetTime  = "settime"  // set the guest wall clock (resume, phase j)
+	OpPorts    = "ports"    // list TCP sockets listening in the guest (read-only)
 )
 
 type Request struct {
@@ -81,6 +82,16 @@ type Response struct {
 	Error    string `json:"error,omitempty"`
 	ID       string `json:"id,omitempty"`
 	Sessions []Info `json:"sessions,omitempty"`
+	Ports    []Port `json:"ports,omitempty"`
+}
+
+// Port is a TCP socket listening in the guest.
+type Port struct {
+	Port    int    `json:"port"`
+	Addr    string `json:"addr"` // listening address ("0.0.0.0", "127.0.0.1", "::")
+	UID     int    `json:"uid"`
+	PID     int    `json:"pid,omitempty"`
+	Process string `json:"process,omitempty"`
 }
 
 type Exit struct {

@@ -39,7 +39,11 @@ func (s *supervisor) listen() error {
 	for _, srv := range []struct {
 		name string
 		fn   func(net.Conn)
-	}{{proto.SessionSocket, s.proxySession}, {proto.ControlSocket, s.control}} {
+	}{
+		{proto.SessionSocket, s.proxySession},
+		{proto.ForwardSocket, s.proxyForward},
+		{proto.ControlSocket, s.control},
+	} {
 		p := filepath.Join(s.runDir, srv.name)
 		_ = os.Remove(p)
 		ln, err := net.Listen("unix", p)
@@ -79,6 +83,21 @@ func (s *supervisor) proxySession(c net.Conn) {
 	if err != nil {
 		// Speak the protocol so the client gets a readable error.
 		_ = session.NewConn(c).WriteJSON(session.FrameCtrl, session.Response{Error: "guest session agent unreachable: " + err.Error()})
+		return
+	}
+	defer g.Close()
+	relay(c.(*net.UnixConn), g)
+}
+
+// proxyForward relays one forwarded TCP stream (fwd protocol, unparsed here)
+// to the guest forwarder.
+func (s *supervisor) proxyForward(c net.Conn) {
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	g, err := hvsock.Dial(ctx, s.vsock, proto.PortForward)
+	cancel()
+	if err != nil {
+		_, _ = io.WriteString(c, "ERR guest forwarder unreachable\n")
 		return
 	}
 	defer g.Close()

@@ -71,6 +71,9 @@ func main() {
 	if cfg.Hostname != "" {
 		_ = unix.Sethostname([]byte(cfg.Hostname))
 	}
+	if err := loopbackUp(); err != nil {
+		logf("loopback: %v", err)
+	}
 	if err := mountWorkspace(cfg); err != nil {
 		fatal(host, "workspace: %v", err)
 	}
@@ -81,6 +84,9 @@ func main() {
 		// commands; the VM stops on a host poweroff request.
 		if err := startAgent(cfg); err != nil {
 			fatal(host, "session agent: %v", err)
+		}
+		if err := startForwarder(); err != nil {
+			fatal(host, "port forwarder: %v", err)
 		}
 		host.event(proto.EventAgentReady)
 		select {}

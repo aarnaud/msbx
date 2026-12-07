@@ -1,6 +1,6 @@
 # msbx design
 
-Status: phases (a)–(d) — runner image, kernel, boot, image → rootfs → overlay, virtiofs workspace, supervisor + sessions. Sections
+Status: phases (a)–(e) — runner image, kernel, boot, image → rootfs → overlay, virtiofs workspace, supervisor + sessions, port forwarding. Sections
 marked **(verified)** were checked against the pinned upstream release (help
 output and docs copied in `docs/verified/`) or by experiment; **(pending KVM)**
 means it needs a KVM-enabled host and has not been measured yet.
@@ -504,3 +504,91 @@ runs (3 from a cold VM):
 The 300 ms target is met. The init starts later than in the hello boot of
 phase (a) (232 against 165 ms): 2 extra virtio-blk devices and the virtio-fs
 device are probed. Room left: device probing order, `quiet` already set.
+
+## 10. Port forwarding, host → guest (phase e)
+
+### Path of one forwarded connection
+`host TCP (or Unix) listener` in the **host daemon** → `<run>/forward.sock`
+(runner supervisor) → vsock bridge → `CONNECT 1026` → **guest forwarder** →
+`127.0.0.1:<guest_port>` in the guest. Every connection is its own vsock
+stream; bytes are relayed unchanged with half-close. No Docker port
+publishing, no tap or nftables rule, no network path from the guest.
+
+Header (host → guest, one JSON line ≤ 512 bytes): `{"port":N[,"addr":A]}`,
+answered `OK` or `ERR <reason>`. The guest only connects to **loopback**
+targets (`fwd.Header.Validate`), so a forward can never be turned into a
+path to another host through the VM.
+
+### Host daemon (`msbx __hostd`, one per VM)
+- Listeners must outlive the `msbx forward` command, so a detached
+  (`setsid`) daemon per VM holds them. Its control socket `hostd.sock`
+  (0600, peer uid checked with `SO_PEERCRED`) lives in a **host-only**
+  directory: `$XDG_RUNTIME_DIR/msbx-host/<id>`, or
+  `$TMPDIR/msbx-host-<uid>/<id>` (ownership and 0700 enforced). It is never
+  mounted into the runner. **Only the human on the host creates forwards:**
+  no guest-reachable channel, not even a compromised virtiofsd in the
+  runner, can reach the daemon (checked in `test/forward.sh`).
+- The guest side is read-only: `ports` (session agent) lists listening sockets
+  from `/proc/net/tcp{,6}` with their process. `msbxctl ports` (phase g)
+  will expose the same, read-only.
+- Per forward: token bucket 1000 new connections/s (burst 1000) and 256
+  concurrent streams. Guest forwarder: 512 concurrent streams in total. The
+  first version allowed 50/s, which broke the "1000 sequential connections"
+  acceptance test; the limit bounds floods, not normal use.
+- **Failure = immediate RST** (SO_LINGER 0): VM not running, runner killed,
+  nothing listening in the guest, limiter refusal. Measured 16–17 ms to
+  reset, never a hang.
+- Exits when the VM's run dir disappears (`msbx stop`/`rm` also shut it
+  down explicitly, which removes the forwards). Keeps working across
+  pause/resume: new connections succeed after `resume`.
+- Log: `<host dir>/hostd.log`.
+
+### CLI
+- `msbx forward [--bind ADDR] [--auto-port] [--unix PATH] PORT|HOST:GUEST ...`.
+  Default bind is `127.0.0.1`. **Any non-loopback bind requires typing
+  `yes`, or `--yes`;** without a terminal and without `--yes` it is refused.
+  `--unix` creates a 0600 socket. Refuses to replace a non-socket file.
+- Host port taken: a clear error naming the holder (from `/proc/net/tcp` +
+  `/proc/*/fd`, for processes visible to the user), with suggestions.
+  `--auto-port` binds a free port and prints the mapping.
+- `msbx forward ls` (listen address, guest port, active/total/rejected
+  connections, bytes in/out), `msbx forward rm HOST_PORT | --unix PATH`,
+  `msbx ports` (guest listeners, owning process, forwards).
+- `.msbx.yaml`: `ports: [3000, "8080:3000"]` applied when the VM starts and on
+  every attach. `auto_forward: false` (default) or a list of ports/ranges
+  (`[3000-3999]`; `true` is refused). The host daemon polls the guest every
+  2 s and forwards new listeners in those ranges on the same host port,
+  loopback only.
+- Attached terminal: a dim one-line notice when the guest starts listening on
+  a port that is not forwarded ("guest is listening on :3000 (node), run
+  `msbx forward 3000`").
+
+### Guest loopback (finding)
+The init never brought up `lo`, so the guest could not reach even
+`127.0.0.1`: every forward failed with "network is unreachable". The init now
+sets `IFF_UP` on `lo` (`SIOCSIFFLAGS`); the kernel assigns 127.0.0.1/8 and
+::1. Done in every mode, independently of the network setup of phase (f).
+
+### Security notes
+- A TCP listener on loopback is reachable by **every local user** of the
+  host, not just the msbx user. On multi-user hosts use `--unix PATH`
+  (0600) or keep forwards short-lived.
+- What the guest serves is untrusted: msbx does not parse or rewrite it (no
+  HTTP awareness, no header injection). A hostile service in the guest can
+  serve hostile pages to a browser on `localhost` (cookies of other
+  localhost apps, DNS rebinding against local services, drive-by
+  downloads). Use a separate browser profile for sandbox services.
+- The reverse direction (guest → host services) does not exist. If ever
+  needed, it would be an explicit host-side rule in the network policy
+  going through the approval flow (phase g), not a forward.
+
+### Measured (rootful Docker, this host; `test/forward.sh`, 22 checks)
+| | |
+|---|---|
+| 1000 sequential requests, new TCP connection each | 0.89 s total, p50 0.54 ms, p99 3.1 ms |
+| 100 concurrent connections | all OK, 84 ms wall |
+| 512 MiB download through the forward | ~700 MiB/s |
+| time to reset (no guest listener / VM gone) | 16–17 ms |
+
+Not covered yet: a service in a Docker container inside the guest (needs
+docker-in-guest, phase i).

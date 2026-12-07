@@ -83,6 +83,7 @@ const WorkspaceTag = "workspace"
 const (
 	SessionSocket = "session.sock" // relayed to the guest session agent
 	ControlSocket = "control.sock" // ControlRequest/ControlResponse, one JSON line each
+	ForwardSocket = "forward.sock" // relayed to the guest port forwarder (fwd protocol)
 )
 
 // ControlRequest ops: status, stop, pause, resume.

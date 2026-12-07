@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -55,6 +56,7 @@ func cmdDefault(ctx context.Context, args []string) (int, error) {
 	if _, err := e.ensure(ctx); err != nil {
 		return 1, err
 	}
+	e.applyForwards()
 	cl := client.New(e.sessionSock())
 	s, err := cl.Find(mainSession)
 	if err != nil {
@@ -67,7 +69,16 @@ func cmdDefault(ctx context.Context, args []string) (int, error) {
 	} else {
 		fmt.Fprintf(os.Stderr, "msbx: %s (Ctrl-] d to detach)\r\n", e.ws)
 	}
-	return interact(cl, req)
+	return e.attach(cl, req)
+}
+
+// attach runs an interactive session with the new-port notices.
+func (e *vmEnv) attach(cl *client.Client, req session.Request) (int, error) {
+	out := &lockedWriter{w: os.Stdout}
+	stop := make(chan struct{})
+	defer close(stop)
+	go e.watchPorts(out, stop)
+	return interactTo(cl, req, out)
 }
 
 func cmdShell(ctx context.Context, args []string) (int, error) {
@@ -81,7 +92,8 @@ func cmdShell(ctx context.Context, args []string) (int, error) {
 	if _, err := e.ensure(ctx); err != nil {
 		return 1, err
 	}
-	return interact(client.New(e.sessionSock()), session.Request{Op: session.OpOpen, TTY: true, Cwd: e.cwd, Env: termEnv()})
+	e.applyForwards()
+	return e.attach(client.New(e.sessionSock()), session.Request{Op: session.OpOpen, TTY: true, Cwd: e.cwd, Env: termEnv()})
 }
 
 // cmdExec: `msbx exec [-t|-T] -- cmd...`; exit code of cmd.
@@ -99,8 +111,12 @@ func cmdExec(ctx context.Context, args []string) (int, error) {
 		return 1, err
 	}
 	defer e.close()
-	if _, err := e.ensure(ctx); err != nil {
+	started, err := e.ensure(ctx)
+	if err != nil {
 		return 1, err
+	}
+	if started {
+		e.applyForwards()
 	}
 	tty := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	if *forceTTY {
@@ -113,7 +129,11 @@ func cmdExec(ctx context.Context, args []string) (int, error) {
 }
 
 func interact(cl *client.Client, req session.Request) (int, error) {
-	code, err := cl.Interact(req, os.Stdin, os.Stdout, os.Stderr)
+	return interactTo(cl, req, os.Stdout)
+}
+
+func interactTo(cl *client.Client, req session.Request, stdout io.Writer) (int, error) {
+	code, err := cl.Interact(req, os.Stdin, stdout, os.Stderr)
 	if errors.Is(err, client.ErrDetached) {
 		fmt.Fprintf(os.Stderr, "\r\nmsbx: detached, the session keeps running (run msbx to reattach)\r\n")
 		return 0, nil
@@ -142,6 +162,7 @@ func cmdStop(ctx context.Context, args []string) error {
 		return err
 	}
 	defer e.close()
+	stopHostd(e.id) // forwards are removed on stop
 	return e.stop(ctx)
 }
 
@@ -156,6 +177,7 @@ func cmdRm(ctx context.Context, args []string) error {
 		return err
 	}
 	defer e.close()
+	stopHostd(e.id)
 	if err := e.stop(ctx); err != nil {
 		return err
 	}

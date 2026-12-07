@@ -146,6 +146,8 @@ func (a *agent) handle(f *os.File) {
 	switch req.Op {
 	case session.OpList:
 		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Sessions: a.list()})
+	case session.OpPorts:
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Ports: listeningPorts()})
 	case session.OpKick:
 		s := a.find(req.ID, req.Name)
 		if s == nil {

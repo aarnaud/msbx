@@ -30,6 +30,10 @@ Workspace VM (phases a-d):
   stop                      shut the workspace VM down (disks are kept)
   rm [--purge]              stop it and delete its disks (--purge: also the cache disk)
   ls                        list msbx VMs
+  forward [--bind A] [--auto-port] [--unix P] PORT|HOST:GUEST ...
+                            reach a guest TCP service from the host (loopback by default)
+  forward ls | forward rm HOST_PORT|--unix P
+  ports                     TCP ports listening in the guest, and their forwards
   config show               effective configuration and where each value comes from
   Common flags: --workspace DIR --image REF --cpus N --mem SIZE
 
@@ -66,6 +70,12 @@ func main() {
 		err = cmdLs(ctx, os.Args[2:])
 	case "config":
 		err = cmdConfig(ctx, os.Args[2:])
+	case "forward":
+		err = cmdForward(ctx, os.Args[2:])
+	case "ports":
+		err = cmdPorts(ctx, os.Args[2:])
+	case "__hostd":
+		err = runHostd(os.Args[2:])
 	case "build-kernel":
 		err = runScript(ctx, "scripts/build-kernel.sh", os.Args[2:]...)
 	case "build-runner":

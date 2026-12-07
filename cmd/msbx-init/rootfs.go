@@ -171,3 +171,23 @@ func mkdirOwned(path string, uid, gid int) error {
 	}
 	return nil
 }
+
+// loopbackUp brings up "lo". The kernel assigns 127.0.0.1/8 and ::1 itself
+// when the interface goes up; nothing else is configured here (the real
+// network setup is separate).
+func loopbackUp() error {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	ifr, err := unix.NewIfreq("lo")
+	if err != nil {
+		return err
+	}
+	if err := unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, ifr); err != nil {
+		return err
+	}
+	ifr.SetUint16(ifr.Uint16() | unix.IFF_UP)
+	return unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
+}
