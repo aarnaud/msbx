@@ -96,5 +96,5 @@ COPY --from=gobuild /out/ /opt/msbx/bin/
 COPY --from=hello /hello.ext4 /opt/msbx/share/hello.ext4
 COPY build/vmlinux /opt/msbx/share/vmlinux
 COPY versions.env /opt/msbx/share/versions.env
-RUN cd /opt/msbx && find bin share -type f -exec sha256sum {} + > share/SHA256SUMS
+RUN cd /opt/msbx && find bin share -type f -exec sha256sum {} + > /tmp/SHA256SUMS && mv /tmp/SHA256SUMS share/SHA256SUMS
 ENTRYPOINT ["/opt/msbx/bin/msbx-runner"]
