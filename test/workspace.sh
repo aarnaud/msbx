@@ -9,8 +9,9 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$root/test/lib.sh"
 msbx="${MSBX:-$root/bin/msbx}"
-image="${1:-debian:trixie-slim}"
+image="${1:-${IMAGE_DEBIAN:-debian:trixie-slim}}"
 ws="$(dirname "$root")/msbx-ws-test.$$"
 uid="$(id -u)"; gid="$(id -g)"
 pass=0; fail=0

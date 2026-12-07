@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -203,7 +204,7 @@ func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 func (e *vmEnv) running(ctx context.Context) bool {
-	st, err := e.rt.Inspect(ctx, containerName(e.id))
+	st, err := e.vm.Inspect(ctx, containerName(e.id))
 	return err == nil && st.Running
 }
 
@@ -225,6 +226,11 @@ func (e *vmEnv) cacheDiskReset(ctx context.Context, yes, stop bool) error {
 	}
 	if err := os.Remove(e.cacheDisk()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if e.cfg.Runtime == "host" {
+		// The runner creates a missing cache disk at the next start.
+		fmt.Printf("cache disk recreated empty (%s, formatted at the next start)\n", human(e.cfg.CacheMiB<<20))
+		return nil
 	}
 	if err := e.mkCacheDisk(ctx); err != nil {
 		return err
@@ -303,6 +309,21 @@ func (e *vmEnv) cacheDiskResize(ctx context.Context, size string) error {
 		fmt.Printf("cache disk grown online to %s\n", human(mib<<20))
 		return nil
 	}
+	if e.cfg.Runtime == "host" {
+		if err := os.Truncate(e.cacheDisk(), mib<<20); err != nil {
+			return err
+		}
+		if out, err := hostTool("e2fsck", "-f", "-p", e.cacheDisk()); err != nil {
+			if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() > 1 {
+				return fmt.Errorf("e2fsck: %v: %s", err, out)
+			}
+		}
+		if out, err := hostTool("resize2fs", e.cacheDisk()); err != nil {
+			return fmt.Errorf("resize2fs: %v: %s", err, out)
+		}
+		fmt.Printf("cache disk grown to %s\n", human(mib<<20))
+		return nil
+	}
 	uid, gid := hostIDs(e.info)
 	sz := strconv.FormatInt(mib, 10) + "M"
 	// e2fsck -p exits 1 when it fixed something (e.g. after an unclean
@@ -355,4 +376,14 @@ func cmdPauseResume(ctx context.Context, op string, args []string) error {
 		}
 	}
 	return controlReq(e.runDir, proto.ControlRequest{Op: op}, nil)
+}
+
+// hostTool runs an e2fsprogs tool from the host-mode runner filesystem as
+// the user (the disk files are theirs), through that filesystem's dynamic
+// loader: the host need not have e2fsprogs, and no root is needed.
+func hostTool(name string, args ...string) ([]byte, error) {
+	root := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(hostLauncher())))) // .../opt/msbx/bin/msbx-runner
+	libs := root + "/lib/x86_64-linux-gnu:" + root + "/usr/lib/x86_64-linux-gnu"
+	argv := append([]string{"--library-path", libs, root + "/usr/sbin/" + name}, args...)
+	return exec.Command(root+"/lib64/ld-linux-x86-64.so.2", argv...).CombinedOutput()
 }

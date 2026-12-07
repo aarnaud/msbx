@@ -2,3 +2,4 @@ bin/
 build/
 local.mk
 /.msbx.lock
+/test/tools/bin/

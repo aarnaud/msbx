@@ -5,8 +5,9 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$root/test/lib.sh"
 M="${MSBX:-$root/bin/msbx}"
-image="${1:-msbx-base}"
+image="${1:-${IMAGE_BASE:-msbx-base}}"
 HOST="${HOST:-github.com}"
 ws="$(dirname "$root")/msbx-pol-test.$$"
 pass=0; fail=0
@@ -15,7 +16,7 @@ bad() { echo "FAIL  $*"; fail=$((fail+1)); }
 check() { local n="$1"; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
 
 mkdir -p "$ws" && git init -q "$ws"
-CGO_ENABLED=0 "${GO:-go}" build -C "$root" -o "$ws/nettest" ./test/tools/nettest || exit 1
+tool nettest "$ws/nettest" || exit 1
 printf '# test workspace\npolicy:\n  preset: locked\n' > "$ws/.msbx.yaml"
 cleanup() { (cd "$ws" && "$M" rm --image "$image" >/dev/null 2>&1); rm -rf "$ws"; }
 trap cleanup EXIT

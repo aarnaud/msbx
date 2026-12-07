@@ -48,6 +48,14 @@ func (s *Store) dir() string { return filepath.Join(s.DataDir, "rootfs") }
 // Resolve returns the image, pulling it through the daemon if it is missing.
 func (s *Store) Resolve(ctx context.Context, ref string) (*dockerrt.ImageInfo, error) {
 	in, err := s.RT.InspectImage(ctx, ref)
+	if err != nil && !errors.Is(err, dockerrt.ErrImageNotFound) {
+		// No daemon (runtime: host on a machine without Docker): an image
+		// pinned by ID or digest can still run from its cached root disk.
+		if c := s.cached(ref); c != nil {
+			return c, nil
+		}
+		return nil, err
+	}
 	if errors.Is(err, dockerrt.ErrImageNotFound) {
 		if strings.HasPrefix(ref, "sha256:") {
 			return nil, err // a local image ID cannot be pulled
@@ -151,4 +159,31 @@ func (s *Store) flatten(ctx context.Context, id, dst, tmpDir string) error {
 		return fmt.Errorf("flatten: %w", err)
 	}
 	return f.Close()
+}
+
+// cached finds a built root disk by image ID or repo digest.
+func (s *Store) cached(ref string) *dockerrt.ImageInfo {
+	if !strings.Contains(ref, "sha256:") {
+		return nil
+	}
+	metas, _ := filepath.Glob(filepath.Join(s.dir(), "*.json"))
+	for _, m := range metas {
+		b, err := os.ReadFile(m)
+		if err != nil {
+			continue
+		}
+		var rf Rootfs
+		if json.Unmarshal(b, &rf) != nil {
+			continue
+		}
+		if rf.Image.ID == ref {
+			return &rf.Image
+		}
+		for _, d := range rf.Image.RepoDigests {
+			if d == ref {
+				return &rf.Image
+			}
+		}
+	}
+	return nil
 }

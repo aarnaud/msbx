@@ -1072,3 +1072,136 @@ runner killed with `docker kill`, after `rm --id`, and after `run --once`. That 
 (including tool containers), host daemon process, run dir, host dir, forward listener (an immediate refusal), or
 temp disk. `stop` takes about 0.5 s with a guest shell, a background
 process and an HTTP server running.
+
+## 17. Host runtime mode (phase k)
+
+`runtime: host` runs the same runner, with the same binaries, libraries and
+checksums, without a container engine:
+
+```
+msbx (user) --sudo--> msbx-runner host-launch          (root, host namespaces; the only privileged entry point)
+                        |  veth mv<id> + /30 in 10.237.0.0/16, masquerade,
+                        |  per-VM nft table inet msbxh_<id>, removed at teardown
+                        '--> msbx-runner host-child    (new net, mount, pid, uts, ipc namespaces)
+                               root: tmpfs + read-only binds of the runner filesystem (/var/lib/msbx/host-root),
+                               /etc overlay (hosts, resolv.conf), the tmpfs dirs Docker gives the container,
+                               /dev = null zero full random urandom tty kvm net/tun, the user's paths at the same path;
+                               pivot_root; groups = user's group + kvm; bounding set SETUID SETGID NET_ADMIN; no_new_privs
+                               exec msbx-runner boot ...    (pid 1: from here it is container mode)
+```
+
+- **Setup** (`msbx host-setup`, an admin step, once): it extracts the runner image root-owned into
+  `/var/lib/msbx/host-root` and checks it against `SHA256SUMS`. It installs a sudoers rule
+  that allows only `msbx-runner host-launch|host-kill|host-registry|host-regctl`.
+  On a Docker host it adds the iptables `DOCKER-USER` pass for `mv+`, because Docker's FORWARD
+  policy is DROP.
+- **The launcher trusts nothing from the caller:**
+  - The VM name must match `msbx-<12 hex>`.
+  - The runner filesystem must be root-owned and not group- or world-writable, all the way up.
+  - Every bound path must be absolute and clean, contain no symlink, be owned by
+    `SUDO_UID`, and not be a system location.
+  - The runner's `--host-uid`, `--host-gid` and `--run-dir` are forced to the caller's.
+  - Only `boot` can be run.
+- **Host network table:** traffic from the VM's namespace comes only from netd's uid
+  (the runner's own nftables still apply inside).
+  - Private, loopback, link-local and CGNAT destinations are rejected, except
+    the configured resolvers on port 53.
+  - The only port open on the host itself is the registry's
+    `10.236.0.1:8080`.
+  - Outbound traffic is masqueraded.
+  - `net.ipv4.ip_forward` is turned on if it was off. That is host-wide and is logged.
+- **Registry:** one host process, `pkgs-proxy`, started through the launcher as msbx-proxy with no
+  capabilities and no_new_privs. It listens only on `10.236.0.1:8080` on the dummy
+  interface `msbxreg0`, with its cache in `/var/lib/msbx/registry-cache`.
+  VMs reach it through their netd front (alias in `/etc/hosts`), as in container mode.
+  `msbx cache ls|purge` run regctl as msbx-proxy, chrooted in the runner filesystem
+  in a private mount namespace (`host-regctl`).
+- **No Docker needed at run time:** images pinned by ID or digest run from their cached
+  root disks (the metadata keeps the image config). Building a new root disk
+  still uses Docker. Offline cache-disk resize runs e2fsprogs from the runner filesystem through
+  its dynamic loader, as the user. Cache-disk reset leaves the new disk to the runner at the
+  next start.
+- **Lifecycle:** state lives in `$MSBX_RUNTIME_DIR/host-vms/msbx-<id>.json`, holding
+  the sudo pid, labels and log. `stop` asks the runner to stop gracefully;
+  `host-kill` terminates, then kills, the launcher and the runner (pid 1 of the VM's pid namespace),
+  then deletes the nft table and the veth. Removing a VM always runs `host-kill`, so a
+  launcher killed hard leaves nothing behind. The runner drops privileges with
+  setuid, which clears its parent-death signal, so this is not optional.
+- **Differences from container mode**, which the threat model should state:
+  - no cgroup limits on memory, CPU or pids (a systemd scope would add them);
+  - no seccomp filter on the runner itself or on netd (CH and virtiofsd install their own);
+  - the host gets a per-VM nft table and IPv4 forwarding.
+  CH uses its io_uring disk backend here, because Docker's seccomp no longer blocks it.
+
+### Tested
+In a privileged container on the test Docker daemon acting as "the host"
+(`test/images/hostharness`), with no Docker inside, so the agent environment keeps its own
+isolation. The harness user has the launcher rule plus test-only sudo for
+nsenter, kill and chroot, which the suites use to look inside runners
+(`test/lib.sh`). **Every acceptance suite passes in host mode:** workspace 14,
+session 16, forward 22, network 27, policy 35, registry 21, disks 30, suspend 11, teardown 14.
+
+### Container vs host (`test/bench-modes.sh`, this host, 2 vCPU guest)
+| | container | host |
+|---|---|---|
+| cold start, stopped VM -> command ran in the guest (5 runs, median) | 783 ms (598–880) | 453 ms (412–469) |
+| upper disk write, 512 MiB with fsync | 930 MB/s | 1.0 GB/s |
+| virtiofs workspace write, 512 MiB with fsync | 790 MB/s | 715 MB/s |
+| reads (upper / virtiofs) | 10.0 / 4.7 GB/s | 10.8 / 4.1 GB/s |
+
+- Host mode starts about 330 ms faster: there is no container to create, no Docker networks to attach,
+  and no image layer setup. In both modes the runner-to-init part is the same (§9,
+  under 300 ms).
+- Disk throughput is the same within noise. Host mode's CH uses io_uring and container mode's uses AIO.
+- The read figures are cache-warm: the guest user cannot drop caches. They
+  compare the paths, not the device.
+- Host mode ran inside the privileged harness container: same kernel and disk,
+  no cgroup limits.
+
+### Findings
+- A chrooted `ip` cannot resolve `netns <pid>` (no `/proc`), so the veth is made over
+  netlink (vishvananda/netlink, Apache-2.0).
+- `fwd` and `in` are reserved words in nft chain names, the same pitfall as in phase (f).
+- The image has no `/etc/hosts` (Docker injects it), hence the `/etc` overlay.
+- Without the user's group, the runner's root (no DAC_OVERRIDE) could not even
+  stat the 0770 VM dir. That error was not ENOENT, so the runner skipped creating the disk.
+  It now fails on any stat error, and the child sets the groups Docker's
+  `GroupAdd` gave the container.
+
+## 18. Hardening review (phase k)
+
+Checked against the spec's hardening list and the code as it stands.
+
+| item | container mode | host mode |
+|---|---|---|
+| separate uids | vmm 10001, virtiofsd = host-mapped user, msbx-proxy 10003 (netd, registry), sup 10004; root only for setup, then dropped | same (same runner) |
+| capabilities | CapDrop ALL; SETUID, SETGID, NET_ADMIN for setup only, gone after the drop to 10004 | bounding set limited to the same three; no_new_privs |
+| seccomp | Docker's default profile on every runner process; CH `--seccomp true`; virtiofsd `--seccomp kill` | CH and virtiofsd filters only; **no filter on the runner or netd** |
+| cgroup limits | memory (guest + 256 MiB), CPUs, 256 pids per runner; registry 1 GiB / 512 pids | **none** |
+| filesystem | read-only root; tmpfs /tmp and socket dirs (owner and mode per consumer); only the workspace, VM dir, cache dir, root disk (ro) and run dir mounted; never $HOME or the Docker socket | pivot_root into a tmpfs root with the same binds; host filesystem detached |
+| virtiofsd | `--shared-dir` = workspace only, fd-passed socket only the VMM can reach, uid/gid translation to the host user; the guest mounts it nodev,nosuid | same |
+| network | per-VM netns; the guest reaches only the tap services; outbound only as msbx-proxy (nftables skuid) | same inside; plus the host table (private ranges refused, host reachable only on the registry port) |
+| teardown | container removal destroys the netns, tap and rules; `test/teardown.sh` | `host-kill` + nft/veth cleanup on every path, including a killed launcher; `test/teardown.sh` in host mode |
+| supply chain | every download pinned by version and sha256 (CH, virtiofsd source, pkgs-proxy, kernel with a verified signature, base images by digest); the build fails on mismatch; `msbx doctor` re-checks the image against its manifest | the host root is installed from the same image and checked against `SHA256SUMS` |
+| dependencies | Go modules in `go.sum`; added in phases j and k: godbus/dbus v5 (BSD-2), vishvananda/netlink (Apache-2.0); both open source and widely used | |
+
+### Residual risks (accepted or open)
+- **Rootful Docker:** the docker group is root-equivalent for the user running
+  msbx. This concerns the host user, not the guest: nothing in the guest or the runner reaches
+  the daemon. `msbx doctor` warns about it. Rootless Docker and Podman are designed for
+  but **not validated here** (they need another host).
+- **Host mode:**
+  - the launcher is a root entry point. Its inputs are validated (§17), and it is the
+    piece to audit first;
+  - there are no cgroup limits and no seccomp on the runner or netd;
+  - IPv4 forwarding is turned on host-wide;
+  - any local process can reach the registry proxy's API on 10.236.0.1:8080,
+    including the delete API.
+- **virtiofsd runs `--sandbox none`.** Docker's seccomp blocks its namespace sandbox in container mode.
+  Containment is the runner's mount namespace, which holds only the workspace and VM paths.
+  In host mode the namespace or chroot sandbox could be turned on; it is not yet.
+- **The approval channel:** an agent can always ask. Requests are rate-limited, deduplicated,
+  sanitized and shown as untrusted, and only the host CLI decides.
+- **Image integrity check:** `doctor` detects corruption, not a malicious image. The
+  manifest ships in the image.
+- **Suspend:** the logind path is untested here, because there is no system bus and the host cannot suspend.

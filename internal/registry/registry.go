@@ -107,12 +107,27 @@ type upstreamConfig struct {
 
 // RenderConfig is the proxy's config file for the effective settings.
 func RenderConfig(r config.Registries) ([]byte, error) {
+	return renderConfig(r, fmt.Sprintf(":%d", Port), CacheDir)
+}
+
+// Host mode (runtime: host): a host process listening on HostIP only, its
+// cache in a root-created directory (cmd/msbx-runner/hostregistry.go).
+const (
+	HostIP       = "10.236.0.1"
+	HostCacheDir = "/var/lib/msbx/registry-cache"
+)
+
+func RenderHostConfig(r config.Registries) ([]byte, error) {
+	return renderConfig(r, fmt.Sprintf("%s:%d", HostIP, Port), HostCacheDir)
+}
+
+func renderConfig(r config.Registries, listen, cacheDir string) ([]byte, error) {
 	pc := proxyConfig{
-		Listen:      fmt.Sprintf(":%d", Port),
+		Listen:      listen,
 		BaseURL:     FrontURL,
 		CacheDelete: true, // the delete API msbx cache purge uses; blocked at the front
-		Storage:     storageConfig{URL: "file://" + CacheDir + "/artifacts", MaxSize: r.CacheMaxSize},
-		Database:    map[string]string{"driver": "sqlite", "path": CacheDir + "/proxy.db"},
+		Storage:     storageConfig{URL: "file://" + cacheDir + "/artifacts", MaxSize: r.CacheMaxSize},
+		Database:    map[string]string{"driver": "sqlite", "path": cacheDir + "/proxy.db"},
 		Log:         map[string]string{"level": "info", "format": "json"},
 		Cooldown:    cooldownConfig{Default: r.CooldownDefault, Ecosystems: proxyEcosystemKeys(r.CooldownEcosystems), Packages: r.CooldownPackages},
 		Upstream: upstreamConfig{DebianRepositories: map[string]string{
@@ -151,7 +166,7 @@ func Ensure(ctx context.Context, rt *dockerrt.Runtime, dataDir, image string, r 
 	if err != nil {
 		return err
 	}
-	others := requestsOf(dataDir, ids)
+	others := RequestsOf(dataDir, ids)
 	r = Merge(append([]config.Registries{r}, others...)...)
 	cfg, err := RenderConfig(r)
 	if err != nil {

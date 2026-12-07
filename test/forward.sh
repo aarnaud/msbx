@@ -6,8 +6,9 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$root/test/lib.sh"
 M="${MSBX:-$root/bin/msbx}"
-image="${1:-debian:trixie-slim}"
+image="${1:-${IMAGE_DEBIAN:-debian:trixie-slim}}"
 ws="$(dirname "$root")/msbx-fwd-test.$$"
 pass=0; fail=0
 ok()  { echo "PASS  $*"; pass=$((pass+1)); }
@@ -16,7 +17,7 @@ check() { local n="$1"; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
 ms() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
 
 mkdir -p "$ws" && git init -q "$ws"
-CGO_ENABLED=0 "${GO:-go}" build -C "$root" -o "$ws/fwdbench" ./test/tools/fwdbench || exit 1
+tool fwdbench "$ws/fwdbench" || exit 1
 cleanup() { (cd "$ws" && "$M" rm --image "$image" >/dev/null 2>&1); rm -rf "$ws"; }
 trap cleanup EXIT
 cd "$ws"
@@ -84,7 +85,7 @@ check "forward works after pause/resume" bash -c "curl -fsS --max-time 5 http://
 # 9. The guest cannot reach the host daemon: its directory is not mounted in
 #    the runner, and the guest has no route anywhere (no network yet).
 hd="${MSBX_HOST_DIR:-${XDG_RUNTIME_DIR:-/tmp}}"
-out="$(docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "msbx-$(basename "$rd")")"
+out="$(rmounts "$(basename "$rd")")"
 check "host daemon dir is not mounted in the runner" bash -c "! grep -q 'msbx-host' <<<'$out'"
 
 # 10. Auto-forward (opt-in range) from .msbx.yaml.
@@ -96,7 +97,7 @@ sleep 5
 check "auto_forward range: guest :3150 forwarded automatically" bash -c "curl -fsS --max-time 5 http://127.0.0.1:3150/ | grep -q hello"
 
 # 11. Runner killed (not a clean stop): listener resets immediately.
-docker kill "msbx-$(basename "$rd")" >/dev/null 2>&1
+rkill "$(basename "$rd")"
 sleep 0.5
 t=$(date +%s%N); curl -sS --max-time 5 http://127.0.0.1:3000/ >/dev/null 2>&1; rc=$?; d=$(ms $t)
 check "VM gone: immediate reset (${d} ms, rc $rc)" bash -c "[ $rc != 28 ] && [ $d -lt 500 ]"

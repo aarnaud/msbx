@@ -65,6 +65,18 @@ func main() {
 	case "regctl":
 		regctlMain(args)
 		return
+	case "host-launch": // runtime: host, through sudo
+		os.Exit(hostLaunch(args))
+	case "host-child":
+		os.Exit(hostChild(args))
+	case "host-kill":
+		os.Exit(hostKill(args))
+	case "host-registry":
+		os.Exit(hostRegistry(args))
+	case "host-regctl":
+		os.Exit(hostRegctl(args))
+	case "host-regctl-child":
+		os.Exit(hostRegctlChild(args))
 	default:
 		fmt.Fprintf(os.Stderr, "msbx-runner: unknown command %q\n", cmd)
 		os.Exit(2)

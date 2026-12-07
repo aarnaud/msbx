@@ -5,6 +5,7 @@ Run from a workspace directory (the VM of that workspace is used):
     test/session.py [path/to/msbx] [extra msbx flags...]
 """
 import os
+import shutil
 import pty
 import select
 import signal
@@ -170,8 +171,12 @@ check("SIGINT forwarded to the remote command", "armed" in line and "GOT-INT" in
 # 10. New guest listener: one-line notice in the attached terminal.
 t6 = Term([*FLAGS])
 t6.expect("Ctrl-] d to detach")
-subprocess.run(["go", "build", "-o", os.path.join(os.getcwd(), ".fwdbench"), "./test/tools/fwdbench"],
-               cwd=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), env={**os.environ, "CGO_ENABLED": "0"}, check=True)
+_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+if shutil.which(os.environ.get("GO", "go")):
+    subprocess.run([os.environ.get("GO", "go"), "build", "-o", os.path.join(os.getcwd(), ".fwdbench"), "./test/tools/fwdbench"],
+                   cwd=_root, env={**os.environ, "CGO_ENABLED": "0"}, check=True)
+else:  # no Go here (host harness): the prebuilt copy
+    shutil.copy(os.path.join(_root, "test", "tools", "bin", "fwdbench"), os.path.join(os.getcwd(), ".fwdbench"))
 t6.send("./.fwdbench server 127.0.0.1:3777 2>/dev/null &\r")
 ok = t6.expect("guest is listening on :3777", timeout=12)
 check("notice in the attached terminal for a new guest port", ok, t6.buf.decode(errors="replace"))

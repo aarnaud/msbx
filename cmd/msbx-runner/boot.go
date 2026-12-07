@@ -137,6 +137,8 @@ func boot(args []string) (rep bootReport) {
 				return fail(fmt.Errorf("upper disk: %w", err))
 			}
 			mark("upper_disk_created")
+		} else if err != nil {
+			return fail(fmt.Errorf("upper disk: %w", err))
 		}
 		for _, d := range []struct {
 			path, label string
@@ -150,6 +152,8 @@ func boot(args []string) (rep bootReport) {
 					return fail(fmt.Errorf("%s disk: %w", d.label, err))
 				}
 				mark(d.label + "_created")
+			} else if err != nil {
+				return fail(fmt.Errorf("%s disk: %w", d.label, err))
 			}
 		}
 	}

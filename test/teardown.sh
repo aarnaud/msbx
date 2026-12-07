@@ -6,6 +6,7 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$root/test/lib.sh"
 M="${MSBX:-$root/bin/msbx}"
 image="${IMAGE:-msbx-test-tools}"
 data="${MSBX_DATA_DIR:?}"; run="${MSBX_RUNTIME_DIR:?}"
@@ -25,8 +26,8 @@ G() { "$M" exec --image "$image" -T -- sh -c "$1" 2>&1; }
 id=$(printf %s "$(pwd -P)" | sha256sum | cut -c1-12)
 leftovers() {   # everything that may belong to VM $1; prints what exists
 	local i=$1
-	docker ps -aq --filter "label=msbx.id=$i" | sed 's/^/container /'
-	docker ps -aq --filter "name=msbx-mkfs" --filter "name=msbx-resize" --filter "name=msbx-doctor" | sed 's/^/tool-container /'
+	rleftovers "$i"
+	is_host || docker ps -aq --filter "name=msbx-mkfs" --filter "name=msbx-resize" --filter "name=msbx-doctor" | sed 's/^/tool-container /'
 	pgrep -f "__hostd --dir $hostbase/$i" | sed 's/^/hostd-pid /'
 	[ -e "$run/$i" ] && echo "run-dir $run/$i ($(ls "$run/$i" 2>/dev/null | tr '\n' ' '))"
 	[ -e "$hostbase/$i" ] && echo "host-dir $hostbase/$i"
@@ -39,7 +40,7 @@ sleep 1
 hp=$("$M" forward ls 2>/dev/null | awk '/:3999/{split($1,a,":"); print a[2]; exit}')
 check "running: forward up (127.0.0.1:$hp), host daemon running" bash -c "curl -s -o /dev/null http://127.0.0.1:$hp/ && pgrep -f '__hostd --dir $hostbase/$id' >/dev/null"
 before=$(leftovers "$id" | grep -c .)
-check "running: container, host daemon, run dir and host dir exist ($before items)" test "$before" -ge 4
+check "running: runner, host daemon, run dir and host dir exist ($before items)" test "$before" -ge 4
 
 # --- stop -------------------------------------------------------------------------
 t0=$(date +%s%N); "$M" stop >/dev/null 2>&1; t1=$(date +%s%N)
@@ -60,10 +61,10 @@ check "after rm --purge: cache disk deleted" test ! -e "$data/cache/$id"
 
 # --- A runner killed hard: rm still cleans up ----------------------------------------------
 G true >/dev/null
-docker kill "msbx-$id" >/dev/null 2>&1
+rkill "$id"
 "$M" rm >/dev/null 2>&1
 left=$(leftovers "$id")
-check "runner killed (docker kill), then rm: nothing left ($(tr '\n' ';' <<<"$left"))" test -z "$left"
+check "runner killed hard, then rm: nothing left ($(tr '\n' ';' <<<"$left"))" test -z "$left"
 
 # --- Workspace deleted before the VM: rm --id ------------------------------------------
 G true >/dev/null
@@ -79,8 +80,15 @@ check "rm --id refuses a non-id ($out)" grep -q 'not a VM id' <<<"$out"
 # --- One-shot run: no container, temp disk or run dir left ------------------------------------
 mkdir -p "$ws" && cd "$ws"
 nvm=$(ls "$data/vms" | wc -l); nrun=$(ls "$run" | wc -l)
+hoststate() { ip -o link | grep -o ' mv[0-9a-f]*' | sort; sudo -n chroot "$HOST_ROOT" nft list tables | sort; ls "$run/host-vms" 2>/dev/null; pgrep -f '[h]ost-launch --name msbx-run-'; }
+is_host && h0=$(hoststate)
 "$M" run --once "$image" --no-workspace -- true >/dev/null 2>&1
-check "run --once: no msbx-run container left" test -z "$(docker ps -aq --filter label=msbx.role=run)"
+if is_host; then
+	h1=$(hoststate)
+	check "run --once: no launcher, veth, nft table or state left ($(diff <(echo "$h0") <(echo "$h1") | grep '^>' | tr '\n' ' '))" test "$h0" = "$h1"
+else
+	check "run --once: no msbx-run container left" test -z "$(docker ps -aq --filter label=msbx.role=run)"
+fi
 check "run --once: temp VM dir and run dir removed ($nvm -> $(ls "$data/vms" | wc -l), $nrun -> $(ls "$run" | wc -l))" bash -c "[ $nvm = \$(ls '$data/vms' | wc -l) ] && [ $nrun = \$(ls '$run' | wc -l) ]"
 
 echo "---- $pass passed, $fail failed"

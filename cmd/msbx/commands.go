@@ -96,11 +96,11 @@ func attachMain(ctx context.Context, cf *commonFlags, shell bool) (int, error) {
 
 // imageArgv: ENTRYPOINT + CMD of the image the workspace VM runs.
 func (e *vmEnv) imageArgv(ctx context.Context) []string {
-	st, err := e.rt.Inspect(ctx, containerName(e.id))
+	st, err := e.vm.Inspect(ctx, containerName(e.id))
 	if err != nil {
 		return nil
 	}
-	img, err := e.rt.InspectImage(ctx, st.Labels["msbx.image"])
+	img, err := e.store.Resolve(ctx, st.Labels["msbx.image"])
 	if err != nil {
 		return nil
 	}
@@ -243,7 +243,7 @@ func cmdLs(ctx context.Context, args []string) error {
 		return err
 	}
 	defer rt.Close()
-	vms, err := rt.List(ctx, "msbx.role", "vm")
+	vms, err := allVMs(ctx, rt)
 	if err != nil {
 		return err
 	}
@@ -374,6 +374,29 @@ func envByID(id string) (*vmEnv, error) {
 		rt.Close()
 		return nil, err
 	}
+	var vm vmRuntime = rt
+	if h, err := newHostRuntime(); err == nil {
+		_, serr := h.load(containerName(id))
+		_, perr := os.Stat("/run/msbx-host/" + containerName(id) + ".pid")
+		if cfg, err := config.Load(config.DetectHost(), "", nil); serr == nil || perr == nil || (err == nil && cfg.Runtime == "host") {
+			vm = h
+		}
+	}
 	return &vmEnv{rt: rt, id: id, runDir: filepath.Join(base, id), vmDir: filepath.Join(dd, "vms", id),
-		store: &imgstore.Store{DataDir: dd}}, nil
+		store: &imgstore.Store{DataDir: dd}, vm: vm}, nil
+}
+
+// allVMs: workspace VMs of both runtimes (Docker may be absent in host mode).
+func allVMs(ctx context.Context, rt *dockerrt.Runtime) ([]dockerrt.ContainerState, error) {
+	vms, derr := rt.List(ctx, "msbx.role", "vm")
+	if h, err := newHostRuntime(); err == nil {
+		hv, _ := h.List(ctx, "msbx.role", "vm")
+		vms = append(vms, hv...)
+	}
+	if derr != nil && len(vms) == 0 {
+		if _, err := os.Stat(hostLauncher()); err != nil {
+			return nil, derr
+		}
+	}
+	return vms, nil
 }

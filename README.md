@@ -4,12 +4,14 @@ Run an OCI/Docker image inside a disposable microVM (Cloud Hypervisor on KVM)
 to sandbox autonomous coding agents. The VM stack ships as one container image,
 `msbx-runner`; the `msbx` CLI starts one runner container per VM.
 
-> **Status: phases (a)–(j)**: boot and timings, image root disks with an
+> **Status: phases (a)–(k)**: boot and timings, image root disks with an
 > overlay, the workspace over virtiofs with uid mapping, persistent sessions,
 > port forwarding, a deny-by-default guest network with policy presets and
 > approvals, a package-registry proxy with a release-age cooldown, and
 > persistent cache / docker disks with trim and a host free-space guard.
-> Suspend/resume handling is in; host mode, doctor and teardown come next. See `docs/DESIGN.md`.
+> Suspend/resume, `msbx doctor`, clean teardown, and `runtime: host` (the same
+> runner without a container engine, through one sudo-allowed launcher) are in.
+> See `docs/DESIGN.md` (threat model, hardening review, measured numbers).
 
 ## Requirements
 - Linux x86_64 with KVM (`/dev/kvm`), your user in the `kvm` group.
@@ -61,7 +63,12 @@ Build caches (cargo target, npm, pip, go) go to a per-workspace cache disk at
 sparse and trimmed; the VM pauses if the host's free space drops below
 `disks.host_free_floor` (default 10G). `msbx help` lists every command.
 
-Tests (need KVM and Docker): `test/*.sh`, `test/session.py`.
+`msbx doctor` checks the host. `runtime: host` (in `~/.config/msbx/config.yaml`)
+needs a one-time `msbx host-setup` by an administrator.
+
+Tests (need KVM and Docker): `test/run-all.sh` runs every acceptance suite
+(190 checks); with `MSBX_TEST_RUNTIME=host` in `test/images/hostharness` they
+run against host mode. `test/bench-modes.sh` compares the two modes.
 
 ## Layout
 - `cmd/msbx` host CLI · `cmd/msbx-runner` container entrypoint · `cmd/msbx-init` guest PID 1

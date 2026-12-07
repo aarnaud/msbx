@@ -21,8 +21,21 @@ import (
 // storage stay consistent. Never reachable from a guest: the front blocks
 // /api/*.
 
-const regBase = "http://127.0.0.1:8080"
-const regDB = "/var/cache/msbx-registry/proxy.db"
+// regBase: the proxy, seen from where regctl runs (its own container; in
+// host mode the host address, set by host-regctl).
+var regBase = func() string {
+	if v := os.Getenv("MSBX_REG_BASE"); v != "" {
+		return v
+	}
+	return "http://127.0.0.1:8080"
+}()
+
+var regDB = func() string {
+	if v := os.Getenv("MSBX_REG_DB"); v != "" {
+		return v
+	}
+	return "/var/cache/msbx-registry/proxy.db"
+}()
 
 type regArtifact struct {
 	PURL     string `json:"version_purl"`

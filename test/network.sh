@@ -6,8 +6,9 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$root/test/lib.sh"
 M="${MSBX:-$root/bin/msbx}"
-image="${1:-msbx-base}"
+image="${1:-${IMAGE_BASE:-msbx-base}}"
 allowed="${ALLOWED:-github.com}"
 ws="$(dirname "$root")/msbx-net-test.$$"
 pass=0; fail=0
@@ -16,7 +17,7 @@ bad() { echo "FAIL  $*"; fail=$((fail+1)); }
 check() { local n="$1"; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
 
 mkdir -p "$ws" && git init -q "$ws"
-CGO_ENABLED=0 "${GO:-go}" build -C "$root" -o "$ws/nettest" ./test/tools/nettest || exit 1
+tool nettest "$ws/nettest" || exit 1
 printf 'policy:\n  preset: locked\n  allow: [%s, "203.0.113.0/24:22", "10.0.0.0/8:80"]\n' "$allowed" > "$ws/.msbx.yaml"
 cleanup() { (cd "$ws" && "$M" rm --image "$image" >/dev/null 2>&1); rm -rf "$ws"; }
 trap cleanup EXIT
@@ -70,25 +71,25 @@ denied_fast "ICMP echo to 1.1.1.1" "$j" "unreachable\|prohibited\|code"
 denied_fast "address rule 10.0.0.0/8:80 still refused (private range)" "$(probe tcp 10.1.2.3:80)" "reset\|refused\|EOF"
 
 # 10. The runner's own networks are unreachable from the guest.
-C="msbx-$("$M" config show --image "$image" | awk '/^vm id/{print $4}')"
-gw=$(docker exec "$C" sh -c "ip -4 route show default | awk '{print \$3}'")
-eth=$(docker exec "$C" sh -c "ip -4 -o addr show dev eth0 | awk '{print \$4}' | cut -d/ -f1")
-denied_fast "guest -> Docker bridge gateway $gw:80" "$(probe tcp "$gw:80")" "reset\|refused\|EOF"
-denied_fast "guest -> runner container address $eth:22" "$(probe tcp "$eth:22")" "reset\|refused\|EOF"
+VID="$("$M" config show --image "$image" | awk '/^vm id/{print $4}')"
+gw=$(rexec "$VID" 0 sh -c "ip -4 route show default | awk '{print \$3}'")
+eth=$(rexec "$VID" 0 sh -c "ip -4 -o addr show dev eth0 | awk '{print \$4}' | cut -d/ -f1")
+denied_fast "guest -> the runner's gateway (Docker bridge, or the host's veth) $gw:80" "$(probe tcp "$gw:80")" "reset\|refused\|EOF"
+denied_fast "guest -> the runner's own address $eth:22" "$(probe tcp "$eth:22")" "reset\|refused\|EOF"
 denied_fast "guest -> netd control port on the tap (10.233.0.1:5353 TCP via proxy)" "$(probe tcp 10.233.0.1:22)" "reset\|refused\|EOF"
 
 # 11. Only netd's uid may open outbound connections in the runner.
 for u in 10001:vmm 10004:runner 1000:virtiofsd-uid 0:root; do
 	t=$(date +%s%N)
-	docker exec -u "${u%%:*}" "$C" bash -c "exec 3<>/dev/tcp/$ip/443" >/dev/null 2>&1; rc=$?
+	rexec "$VID" "${u%%:*}" bash -c "exec 3<>/dev/tcp/$ip/443" >/dev/null 2>&1; rc=$?
 	d=$(( ($(date +%s%N)-t)/1000000 ))
 	check "uid ${u#*:} cannot connect out from the runner (rc $rc, ${d} ms)" bash -c "[ $rc != 0 ] && [ $d -lt 1500 ]"
 done
-t=$(date +%s%N); docker exec -u 10003 "$C" bash -c "exec 3<>/dev/tcp/$ip/443" >/dev/null 2>&1; rc=$?
+t=$(date +%s%N); rexec "$VID" 10003 bash -c "exec 3<>/dev/tcp/$ip/443" >/dev/null 2>&1; rc=$?
 check "netd's uid can connect out (rc $rc)" test "$rc" = 0
 
 # 12. Every deny is logged.
-log=$(docker exec -u 10003 "$C" cat /run/msbx-net/events.jsonl)
+log=$(rexec "$VID" 10003 cat /run/msbx-net/events.jsonl)
 # (ICMP ran in a separate --once VM; its decoding is unit-tested.)
 for k in '"kind":"dns".*example.com' '"kind":"tcp".*1.1.1.1' '"kind":"tls".*evil.example' '"kind":"http".*403\|"kind":"http"' '"kind":"udp".*8.8.8.8' '"kind":"ipv6"' '"action":"allow".*'"$allowed"; do
 	check "logged: $k" grep -q "$k" <<<"$log"

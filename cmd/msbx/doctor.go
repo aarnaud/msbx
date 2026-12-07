@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
@@ -66,6 +67,10 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		d.fail("tun", "/dev/net/tun missing: the guest network needs it")
 	} else {
 		d.ok("tun", "/dev/net/tun present")
+	}
+
+	if cfg, err := config.Load(config.DetectHost(), "", nil); err == nil && cfg.Runtime == "host" {
+		doctorHost(d)
 	}
 
 	// Docker.
@@ -158,7 +163,7 @@ func cmdDoctor(ctx context.Context, args []string) error {
 	}
 
 	// Running VMs: open policy, non-loopback forwards, disk usage.
-	vms, _ := rt.List(ctx, "msbx.role", "vm")
+	vms, _ := allVMs(ctx, rt)
 	base, _ := runtimeBase()
 	dd, _ := dataDir()
 	for _, v := range vms {
@@ -250,5 +255,58 @@ func checkFS(d *doctor, dir string) {
 		d.warn("data filesystem", dir+" is on "+n+": sparse files and hole punching may not work")
 	default:
 		d.ok("data filesystem", dir+" is on "+n)
+	}
+}
+
+// doctorHost: runtime: host prerequisites.
+func doctorHost(d *doctor) {
+	l := hostLauncher()
+	bad := ""
+	for p := l; p != "/"; p = filepath.Dir(p) {
+		st, err := os.Lstat(p)
+		if err != nil {
+			bad = err.Error()
+			break
+		}
+		s := st.Sys().(*syscall.Stat_t)
+		if s.Uid != 0 || st.Mode().Perm()&0o022 != 0 || st.Mode()&os.ModeSymlink != 0 {
+			bad = p + " is not root-owned and protected"
+			break
+		}
+	}
+	if bad != "" {
+		d.fail("host mode launcher", bad+" (msbx host-setup)")
+	} else {
+		d.ok("host mode launcher", l)
+	}
+	if out, err := exec.Command("sudo", "-n", "-l").CombinedOutput(); err != nil || !strings.Contains(string(out), l+" host-launch") {
+		d.fail("host mode sudo", "no sudoers rule for "+l+" host-launch (msbx host-setup)")
+	} else {
+		d.ok("host mode sudo", "launcher allowed without a password")
+	}
+	ns := ""
+	for _, f := range []string{"/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"} {
+		b, _ := os.ReadFile(f)
+		for _, line := range strings.Split(string(b), "\n") {
+			fl := strings.Fields(line)
+			if len(fl) >= 2 && fl[0] == "nameserver" {
+				if ip := net.ParseIP(fl[1]); ip != nil && ip.To4() != nil && !ip.IsLoopback() && ns == "" {
+					ns = fl[1]
+				}
+			}
+		}
+	}
+	if ns == "" {
+		d.fail("host mode DNS", "no non-loopback IPv4 nameserver for the VMs' DNS")
+	} else {
+		d.ok("host mode DNS", "VMs resolve through "+ns)
+	}
+	if _, err := os.Stat("/var/run/docker.sock"); err == nil {
+		d.warn("host mode + Docker", "Docker's FORWARD policy is DROP: host-mode VMs need `iptables -I DOCKER-USER -i mv+ -j ACCEPT` (and the ESTABLISHED return rule; msbx host-setup adds both)")
+	}
+	if b, _ := os.ReadFile("/proc/sys/net/ipv4/ip_forward"); strings.TrimSpace(string(b)) != "1" {
+		d.warn("host mode forwarding", "net.ipv4.ip_forward is 0: the launcher turns it on (host-wide) at the first VM start")
+	} else {
+		d.ok("host mode forwarding", "net.ipv4.ip_forward is on")
 	}
 }

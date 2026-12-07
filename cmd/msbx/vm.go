@@ -44,6 +44,7 @@ type vmEnv struct {
 	runDir      string
 	vmDir       string
 	runnerImage string
+	vm          vmRuntime // the runner's lifecycle: Docker, or host mode
 }
 
 // commonFlags are accepted by every workspace command.
@@ -104,17 +105,28 @@ func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Runtime != "container" {
-		return nil, errors.New("runtime: host is not implemented yet (phase k); use runtime: container")
-	}
 	rt, err := dockerrt.New()
 	if err != nil {
 		return nil, err
 	}
 	info, err := rt.Info(ctx)
-	if err != nil {
+	if err != nil && cfg.Runtime == "container" {
 		rt.Close()
 		return nil, fmt.Errorf("docker: %w", err)
+	}
+	if err != nil {
+		// runtime: host without a reachable Docker: images must be pinned
+		// and their root disks built already.
+		info = &dockerrt.Info{}
+	}
+	var vm vmRuntime = rt
+	if cfg.Runtime == "host" {
+		h, err := newHostRuntime()
+		if err != nil {
+			rt.Close()
+			return nil, err
+		}
+		vm = h
 	}
 	st, err := newStore(rt, info, cf.runnerImage)
 	if err != nil {
@@ -130,7 +142,7 @@ func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
 	return &vmEnv{
 		rt: rt, info: info, store: st, cfg: cfg, ws: ws, cwd: workspace.WorkingDir(ws, cwd), id: id,
 		runDir: filepath.Join(base, id), vmDir: filepath.Join(st.DataDir, "vms", id),
-		runnerImage: cf.runnerImage,
+		runnerImage: cf.runnerImage, vm: vm,
 	}, nil
 }
 
@@ -167,7 +179,7 @@ func control(runDir, op string, timeout time.Duration) (*proto.ControlResponse, 
 // ensure returns once the workspace VM is running and its session agent
 // answers, starting it if needed.
 func (e *vmEnv) ensure(ctx context.Context) (started bool, err error) {
-	st, err := e.rt.Inspect(ctx, containerName(e.id))
+	st, err := e.vm.Inspect(ctx, containerName(e.id))
 	switch {
 	case err == nil && st.Running:
 		// An explicitly requested image must be the one the VM runs.
@@ -188,7 +200,7 @@ func (e *vmEnv) ensure(ctx context.Context) (started bool, err error) {
 		return false, e.waitReady(ctx, st.ID, 60*time.Second)
 	case err == nil:
 		// Stopped runner left behind: its disks are kept, start afresh.
-		if err := e.rt.Remove(ctx, st.ID); err != nil {
+		if err := e.vm.Remove(ctx, st.ID); err != nil {
 			return false, err
 		}
 	case !errors.Is(err, dockerrt.ErrNoContainer):
@@ -298,14 +310,20 @@ func (e *vmEnv) start(ctx context.Context) error {
 		if err := registry.SaveRequest(e.vmDir, e.cfg.Registries); err != nil {
 			return err
 		}
-		if err := registry.Ensure(ctx, e.rt, e.store.DataDir, e.runnerImage, e.cfg.Registries); err != nil {
-			return fmt.Errorf("registry proxy: %w", err)
-		}
-		if err := registry.WaitHealthy(ctx, e.rt, 30*time.Second); err != nil {
-			return err
+		if e.cfg.Runtime == "host" {
+			if err := hostRegistryEnsure(ctx, e.store.DataDir, e.cfg.Registries); err != nil {
+				return err
+			}
+		} else {
+			if err := registry.Ensure(ctx, e.rt, e.store.DataDir, e.runnerImage, e.cfg.Registries); err != nil {
+				return fmt.Errorf("registry proxy: %w", err)
+			}
+			if err := registry.WaitHealthy(ctx, e.rt, 30*time.Second); err != nil {
+				return err
+			}
+			extraNets = []string{registry.Network}
 		}
 		gcfg.Registry = registry.FrontURL
-		extraNets = []string{registry.Network}
 	}
 	gcfgJSON, _ := json.Marshal(gcfg)
 	hostUID, hostGID := hostIDs(e.info)
@@ -313,7 +331,7 @@ func (e *vmEnv) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = e.rt.StartDetached(ctx, dockerrt.RunnerSpec{
+	_, err = e.vm.StartDetached(ctx, dockerrt.RunnerSpec{
 		Name:          containerName(e.id),
 		Image:         e.runnerImage,
 		RunDir:        e.runDir,
@@ -371,10 +389,10 @@ func (e *vmEnv) waitReady(ctx context.Context, container string, timeout time.Du
 		if _, err := control(e.runDir, "status", time.Second); err == nil {
 			return nil
 		}
-		st, err := e.rt.Inspect(ctx, container)
+		st, err := e.vm.Inspect(ctx, container)
 		if err != nil || !st.Running {
-			logs, _ := e.rt.Logs(ctx, container, 30)
-			_ = e.rt.Remove(ctx, container)
+			logs, _ := e.vm.Logs(ctx, container, 30)
+			_ = e.vm.Remove(ctx, container)
 			return fmt.Errorf("the VM did not start; runner log:\n%s", lastLines([]byte(logs), 30))
 		}
 		select {
@@ -389,8 +407,11 @@ func (e *vmEnv) waitReady(ctx context.Context, container string, timeout time.Du
 // stop shuts the VM down gracefully and removes its runner; disks are kept.
 func (e *vmEnv) stop(ctx context.Context) error {
 	name := containerName(e.id)
-	st, err := e.rt.Inspect(ctx, name)
+	st, err := e.vm.Inspect(ctx, name)
 	if errors.Is(err, dockerrt.ErrNoContainer) {
+		if _, ok := e.vm.(*hostRuntime); ok {
+			_ = e.vm.Remove(ctx, name) // host mode: whatever a killed launcher left
+		}
 		_ = os.RemoveAll(e.runDir)
 		return nil
 	}
@@ -400,13 +421,13 @@ func (e *vmEnv) stop(ctx context.Context) error {
 	if st.Running {
 		if _, err := control(e.runDir, "stop", 2*time.Second); err == nil {
 			wctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			_ = e.rt.Wait(wctx, st.ID)
+			_ = e.vm.Wait(wctx, st.ID)
 			cancel()
 		} else {
-			_ = e.rt.Stop(ctx, st.ID, 20*time.Second) // SIGTERM: same graceful path
+			_ = e.vm.Stop(ctx, st.ID, 20*time.Second) // SIGTERM: same graceful path
 		}
 	}
-	if err := e.rt.Remove(ctx, st.ID); err != nil {
+	if err := e.vm.Remove(ctx, st.ID); err != nil {
 		return err
 	}
 	return os.RemoveAll(e.runDir)
@@ -434,8 +455,10 @@ func sanitizeHost(s string) string {
 // networkArgs: the egress network exists, and the runner gets the effective
 // policy and the audit log path.
 func (e *vmEnv) networkArgs(ctx context.Context) ([]string, error) {
-	if err := e.rt.EnsureNetwork(ctx, dockerrt.EgressNetwork); err != nil {
-		return nil, fmt.Errorf("docker network %s: %w", dockerrt.EgressNetwork, err)
+	if e.cfg.Runtime == "container" {
+		if err := e.rt.EnsureNetwork(ctx, dockerrt.EgressNetwork); err != nil {
+			return nil, fmt.Errorf("docker network %s: %w", dockerrt.EgressNetwork, err)
+		}
 	}
 	args, err := runnerPolicyArgs(e.cfg, e.vmDir)
 	if err != nil {

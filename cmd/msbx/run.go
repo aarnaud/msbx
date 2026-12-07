@@ -192,7 +192,10 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 	defer rt.Close()
 	info, err := rt.Info(ctx)
 	if err != nil {
-		return 1, fmt.Errorf("docker: %w", err)
+		if _, herr := os.Stat(hostLauncher()); herr != nil {
+			return 1, fmt.Errorf("docker: %w", err)
+		}
+		info = &dockerrt.Info{} // runtime: host, images from the cache
 	}
 	st, err := newStore(rt, info, *runnerImage)
 	if err != nil {
@@ -296,7 +299,14 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if err := rt.EnsureNetwork(ctx, dockerrt.EgressNetwork); err != nil {
+	var vm vmRuntime = rt
+	if runCfg.Runtime == "host" {
+		h, err := newHostRuntime()
+		if err != nil {
+			return 1, err
+		}
+		vm = h
+	} else if err := rt.EnsureNetwork(ctx, dockerrt.EgressNetwork); err != nil {
 		return 1, err
 	}
 	netArgs, err := runnerPolicyArgs(runCfg, "")
@@ -305,15 +315,21 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 	}
 	var extraNets []string
 	if runCfg.Registries.Enabled {
-		if err := registry.Ensure(ctx, rt, st.DataDir, *runnerImage, runCfg.Registries); err != nil {
-			return 1, fmt.Errorf("registry proxy: %w", err)
-		}
-		if err := registry.WaitHealthy(ctx, rt, 30*time.Second); err != nil {
-			return 1, err
+		if runCfg.Runtime == "host" {
+			if err := hostRegistryEnsure(ctx, st.DataDir, runCfg.Registries); err != nil {
+				return 1, err
+			}
+		} else {
+			if err := registry.Ensure(ctx, rt, st.DataDir, *runnerImage, runCfg.Registries); err != nil {
+				return 1, fmt.Errorf("registry proxy: %w", err)
+			}
+			if err := registry.WaitHealthy(ctx, rt, 30*time.Second); err != nil {
+				return 1, err
+			}
+			extraNets = []string{registry.Network}
 		}
 		gcfg.Registry = registry.FrontURL
 		gcfgJSON, _ = json.Marshal(gcfg)
-		extraNets = []string{registry.Network}
 	}
 	binds := []mount.Mount{
 		{Type: mount.TypeBind, Source: rf.Path, Target: rf.Path, ReadOnly: true},
@@ -341,7 +357,7 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 			"--guest-uid", strconv.Itoa(int(gcfg.UID)), "--guest-gid", strconv.Itoa(int(gcfg.GID)))
 	}
 	t0 := time.Now()
-	out, errOut, code, err := rt.Run(ctx, dockerrt.RunnerSpec{
+	out, errOut, code, err := vm.Run(ctx, dockerrt.RunnerSpec{
 		Name:          "msbx-run-" + id,
 		Image:         *runnerImage,
 		RunDir:        runDir,

@@ -66,6 +66,7 @@ Images and building:
   build-base                build the default guest image (msbx-base)
   build-kernel              build the guest kernel (scripts/build-kernel.sh)
   build-runner              build the msbx-runner image (make runner)
+  host-setup [IMAGE] [USER] runtime: host: install the runner filesystem and the sudoers rule (admin, once)
   boot-test                 boot a hello-world VM in a runner container, report timings
 `)
 	os.Exit(2)
@@ -121,6 +122,8 @@ func main() {
 		err = cmdCacheDisk(ctx, os.Args[2:])
 	case "__hostd":
 		err = runHostd(os.Args[2:])
+	case "host-setup":
+		err = runScript(ctx, "scripts/host-setup.sh", os.Args[2:]...)
 	case "build-kernel":
 		err = runScript(ctx, "scripts/build-kernel.sh", os.Args[2:]...)
 	case "build-runner":

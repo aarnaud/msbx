@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -47,6 +49,15 @@ func cmdCache(ctx context.Context, args []string) error {
 }
 
 func regctl(ctx context.Context, rt *dockerrt.Runtime, args ...string) ([]byte, error) {
+	if hostMode() {
+		var out, errb bytes.Buffer
+		c := exec.CommandContext(ctx, "sudo", append([]string{"-n", hostLauncher(), "host-regctl"}, args...)...)
+		c.Stdout, c.Stderr = &out, &errb
+		if err := c.Run(); err != nil {
+			return nil, fmt.Errorf("regctl %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+		}
+		return out.Bytes(), nil
+	}
 	if st, err := rt.Inspect(ctx, registry.Container); err != nil || !st.Running {
 		return nil, errors.New("the registry proxy is not running (it starts with the first VM)")
 	}
@@ -222,6 +233,25 @@ func cacheReset(ctx context.Context, rt *dockerrt.Runtime, args []string) error 
 		return err
 	}
 	defer unlock()
+	if hostMode() {
+		if out, err := exec.CommandContext(ctx, "sudo", "-n", hostLauncher(), "host-registry", "--reset").CombinedOutput(); err != nil {
+			return fmt.Errorf("reset: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+		cfg, err := config.Load(config.DetectHost(), "", nil)
+		if err != nil {
+			return err
+		}
+		dd, err := dataDir()
+		if err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Join(dd, "registry", "host-config.yaml")) // force the restart
+		if err := hostRegistryEnsure(ctx, dd, cfg.Registries); err != nil {
+			return err
+		}
+		fmt.Println("registry cache reset")
+		return nil
+	}
 	st, err := rt.Inspect(ctx, registry.Container)
 	if err == nil {
 		if err := rt.Stop(ctx, st.ID, 10*time.Second); err != nil {
@@ -261,4 +291,11 @@ func cacheReset(ctx context.Context, rt *dockerrt.Runtime, args []string) error 
 	}
 	fmt.Println("registry cache reset")
 	return nil
+}
+
+// hostMode: the user's configuration says runtime: host (cache commands act
+// on the host-mode registry proxy then).
+func hostMode() bool {
+	cfg, err := config.Load(config.DetectHost(), "", nil)
+	return err == nil && cfg.Runtime == "host"
 }

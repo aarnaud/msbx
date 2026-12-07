@@ -138,7 +138,7 @@ func SaveRequest(vmDir string, r config.Registries) error {
 }
 
 // requestsOf reads the recorded settings of the given VM ids.
-func requestsOf(dataDir string, ids []string) []config.Registries {
+func RequestsOf(dataDir string, ids []string) []config.Registries {
 	sort.Strings(ids)
 	var out []config.Registries
 	for _, id := range ids {
