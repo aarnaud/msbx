@@ -1,0 +1,254 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"msbx/internal/config"
+	"msbx/internal/dockerrt"
+	"msbx/internal/policy"
+	"msbx/internal/proto"
+	"msbx/internal/registry"
+)
+
+// msbx doctor: what msbx needs from this host, and what deserves a warning.
+// One line per check; exit status 1 if any check fails.
+
+type doctor struct{ fails, warns int }
+
+func (d *doctor) ok(name, detail string) { fmt.Printf("ok    %-22s %s\n", name, detail) }
+func (d *doctor) warn(name, detail string) {
+	d.warns++
+	fmt.Printf("warn  %-22s %s\n", name, detail)
+}
+func (d *doctor) fail(name, detail string) {
+	d.fails++
+	fmt.Printf("FAIL  %-22s %s\n", name, detail)
+}
+
+func cmdDoctor(ctx context.Context, args []string) error {
+	fs := newFlagSet("doctor")
+	runnerImage := fs.String("runner-image", dockerrt.DefaultImage, "runner image")
+	_ = fs.Parse(args)
+	d := &doctor{}
+
+	// KVM.
+	if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err != nil {
+		d.fail("kvm", fmt.Sprintf("cannot open /dev/kvm read-write: %v (is KVM enabled, and are you in its group?)", err))
+	} else {
+		f.Close()
+		d.ok("kvm", "/dev/kvm is usable")
+	}
+	if st, err := os.Stat("/dev/kvm"); err == nil {
+		gid := st.Sys().(*syscall.Stat_t).Gid
+		name := strconv.Itoa(int(gid))
+		if g, err := user.LookupGroupId(name); err == nil {
+			name = g.Name
+		}
+		if inGroup(gid) {
+			d.ok("kvm group", "you are in "+name)
+		} else if st.Mode().Perm()&0o006 == 0o006 {
+			d.ok("kvm group", "/dev/kvm is world read-writable")
+		} else {
+			d.warn("kvm group", "you are not in "+name+" (access through an ACL?); runner containers get the group by gid")
+		}
+	}
+	if _, err := os.Stat("/dev/net/tun"); err != nil {
+		d.fail("tun", "/dev/net/tun missing: the guest network needs it")
+	} else {
+		d.ok("tun", "/dev/net/tun present")
+	}
+
+	// Docker.
+	rt, err := dockerrt.New()
+	if err != nil {
+		d.fail("docker", err.Error())
+		return d.done()
+	}
+	defer rt.Close()
+	info, err := rt.Info(ctx)
+	if err != nil {
+		d.fail("docker", "daemon unreachable: "+err.Error())
+		return d.done()
+	}
+	mode := "rootful"
+	if info.Rootless {
+		mode = "rootless"
+	}
+	detail := fmt.Sprintf("%s %s, cgroup v%s, security: %s", mode, info.ServerVersion, info.CgroupVersion, strings.Join(info.SecurityOptions, " "))
+	switch {
+	case !hasSeccomp(info.SecurityOptions):
+		d.fail("docker", detail+": no seccomp profile (runners rely on it)")
+	case info.CgroupVersion != "2":
+		d.warn("docker", detail+": cgroup v2 recommended (limits)")
+	case !info.Rootless:
+		d.warn("docker", detail+": rootful; the docker group is root-equivalent for the user running msbx (rootless Docker recommended)")
+	default:
+		d.ok("docker", detail)
+	}
+
+	// Runner image: present, and every file matches its build manifest.
+	if img, err := rt.InspectImage(ctx, *runnerImage); err != nil {
+		d.fail("runner image", fmt.Sprintf("%s: %v (make runner)", *runnerImage, err))
+	} else {
+		out, errOut, code, err := rt.Run(ctx, dockerrt.RunnerSpec{
+			Name: fmt.Sprintf("msbx-doctor-%d", os.Getpid()), Image: *runnerImage, Tool: true, User: "65534:65534",
+			CPUs: 1, MemBytes: 256 << 20, Pids: 32, Labels: map[string]string{"msbx.role": "doctor"},
+		}.WithEntrypoint("/bin/sh", "-c", `cd /opt/msbx && sha256sum -c --quiet share/SHA256SUMS && n=$(wc -l < share/SHA256SUMS) && . share/versions.env && echo "$n files verified; kernel $KERNEL_VERSION, cloud-hypervisor $CH_VERSION, virtiofsd $(bin/virtiofsd --version 2>/dev/null | head -1 | awk '{print $NF}')"`))
+		switch {
+		case err != nil:
+			d.fail("runner image", err.Error())
+		case code != 0:
+			d.fail("runner image", "checksum mismatch: "+strings.TrimSpace(string(out)+string(errOut)))
+		default:
+			d.ok("runner image", fmt.Sprintf("%s (%s): %s", *runnerImage, img.ID[7:19], strings.TrimSpace(string(out))))
+		}
+	}
+	d.ok("virtiofs", "virtiofsd ships in the runner image (verified above); the guest kernel has virtiofs built in")
+
+	// Disk space.
+	cfg, _ := config.Load(config.DetectHost(), "", nil)
+	floor := int64(10 << 30)
+	if cfg != nil {
+		floor = cfg.FloorMiB << 20
+	}
+	if dd, err := dataDir(); err == nil {
+		_ = os.MkdirAll(dd, 0o700)
+		free, err := hostFree(dd)
+		switch {
+		case err != nil:
+			d.fail("disk space", err.Error())
+		case free < floor:
+			d.fail("disk space", fmt.Sprintf("%s free on %s, below the floor %s: VMs will not start", human(free), dd, human(floor)))
+		case free < 2*floor:
+			d.warn("disk space", fmt.Sprintf("%s free on %s (floor %s)", human(free), dd, human(floor)))
+		default:
+			d.ok("disk space", fmt.Sprintf("%s free on %s (floor %s)", human(free), dd, human(floor)))
+		}
+		checkFS(d, dd)
+	}
+
+	// Suspend detection.
+	if _, err := os.Stat("/run/dbus/system_bus_socket"); err != nil {
+		d.warn("suspend", "no system D-Bus: host sleep is detected by clock gap after the fact (VMs are not paused before sleep)")
+	} else {
+		d.ok("suspend", "logind reachable for PrepareForSleep (checked by each VM's host daemon)")
+	}
+
+	// Registry proxy.
+	if st, err := rt.Inspect(ctx, registry.Container); err == nil {
+		if st.Running && !st.Restarting {
+			if err := registry.WaitHealthy(ctx, rt, 3*time.Second); err != nil {
+				d.fail("registry proxy", err.Error())
+			} else {
+				d.ok("registry proxy", "running and healthy")
+			}
+		} else {
+			d.warn("registry proxy", "not running (started with the next VM)")
+		}
+	}
+
+	// Running VMs: open policy, non-loopback forwards, disk usage.
+	vms, _ := rt.List(ctx, "msbx.role", "vm")
+	base, _ := runtimeBase()
+	dd, _ := dataDir()
+	for _, v := range vms {
+		if !v.Running {
+			continue
+		}
+		id, ws := v.Labels["msbx.id"], v.Labels["msbx.workspace"]
+		name := "vm " + id
+		var sp policy.Spec
+		if err := controlReq(filepath.Join(base, id), proto.ControlRequest{Op: "policy"}, &sp); err == nil && sp.Open {
+			d.warn(name, ws+": open network policy (all TCP to public addresses)")
+		}
+		if hd, err := hostDir(id); err == nil {
+			if r, err := hostdCall(hd, hostdRequest{Op: "ls"}); err == nil {
+				for _, f := range r.Forwards {
+					if h, _, err := net.SplitHostPort(f.Listen); err == nil && !isLoopback(h) {
+						d.warn(name, fmt.Sprintf("%s: forward %s -> guest :%d is reachable from other machines", ws, f.Listen, f.GuestPort))
+					}
+				}
+			}
+		}
+		var parts []string
+		for _, p := range []struct{ n, path string }{
+			{"upper", filepath.Join(dd, "vms", id, "upper.ext4")},
+			{"cache", filepath.Join(dd, "cache", id, "cache.ext4")},
+			{"docker", filepath.Join(dd, "vms", id, "docker.ext4")},
+		} {
+			if app, alloc, ok := fileUsage(p.path); ok {
+				parts = append(parts, fmt.Sprintf("%s %s/%s", p.n, human(alloc), human(app)))
+			}
+		}
+		d.ok(name, ws+": disks (allocated/size) "+strings.Join(parts, ", "))
+	}
+	return d.done()
+}
+
+func (d *doctor) done() error {
+	fmt.Printf("---- %d failed, %d warnings\n", d.fails, d.warns)
+	if d.fails > 0 {
+		return errors.New("doctor found problems")
+	}
+	return nil
+}
+
+func inGroup(gid uint32) bool {
+	if uint32(os.Getgid()) == gid {
+		return true
+	}
+	gs, _ := os.Getgroups()
+	for _, g := range gs {
+		if uint32(g) == gid {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSeccomp(opts []string) bool {
+	for _, o := range opts {
+		if strings.HasPrefix(o, "name=seccomp") && !strings.Contains(o, "profile=unconfined") {
+			return true
+		}
+	}
+	return false
+}
+
+func isLoopback(h string) bool {
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// checkFS: sparse files need a real filesystem (refuse tmpfs, warn on
+// network filesystems).
+func checkFS(d *doctor, dir string) {
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil {
+		return
+	}
+	names := map[int64]string{0xEF53: "ext4", 0x58465342: "xfs", 0x9123683E: "btrfs", 0x01021994: "tmpfs",
+		0x6969: "nfs", 0xFF534D42: "cifs", 0x2FC12FC1: "zfs", 0x794C7630: "overlayfs", 0x65735546: "fuse"}
+	n, ok := names[int64(st.Type)]
+	if !ok {
+		n = fmt.Sprintf("0x%x", st.Type)
+	}
+	switch n {
+	case "tmpfs":
+		d.fail("data filesystem", dir+" is on tmpfs: VM disks would live in RAM")
+	case "nfs", "cifs", "fuse":
+		d.warn("data filesystem", dir+" is on "+n+": sparse files and hole punching may not work")
+	default:
+		d.ok("data filesystem", dir+" is on "+n)
+	}
+}

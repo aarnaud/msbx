@@ -18,6 +18,7 @@ import (
 	"msbx/internal/client"
 	"msbx/internal/config"
 	"msbx/internal/dockerrt"
+	"msbx/internal/imgstore"
 	"msbx/internal/session"
 	"msbx/internal/workspace"
 )
@@ -208,8 +209,15 @@ func cmdStop(ctx context.Context, args []string) error {
 func cmdRm(ctx context.Context, args []string) error {
 	cf, fs := parseWS("rm", args)
 	purge := fs.Bool("purge", false, "also delete the persistent cache disk")
+	byID := fs.String("id", "", "remove the VM with this id (from msbx ls), e.g. when its workspace no longer exists")
 	_ = fs.Parse(args)
-	e, err := newVMEnv(ctx, cf)
+	var e *vmEnv
+	var err error
+	if *byID != "" {
+		e, err = envByID(*byID)
+	} else {
+		e, err = newVMEnv(ctx, cf)
+	}
 	if err != nil {
 		return err
 	}
@@ -270,7 +278,11 @@ func cmdLs(ctx context.Context, args []string) error {
 				}
 			}
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", id, state, sessions, diskUsage(filepath.Join(dd, "vms", id, "upper.ext4")), v.Labels["msbx.workspace"])
+		wsl := v.Labels["msbx.workspace"]
+		if _, err := os.Stat(wsl); err != nil {
+			wsl += " (gone: msbx rm --id " + id + ")"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", id, state, sessions, diskUsage(filepath.Join(dd, "vms", id, "upper.ext4")), wsl)
 	}
 	return tw.Flush()
 }
@@ -342,3 +354,26 @@ func cmdConfig(ctx context.Context, args []string) error {
 }
 
 func newFlagSet(name string) *flag.FlagSet { return flag.NewFlagSet(name, flag.ExitOnError) }
+
+// envByID: enough of a vmEnv to stop and delete a VM without its workspace.
+func envByID(id string) (*vmEnv, error) {
+	if len(id) != 12 || strings.Trim(id, "0123456789abcdef") != "" {
+		return nil, fmt.Errorf("%q is not a VM id (12 hex digits, see msbx ls)", id)
+	}
+	rt, err := dockerrt.New()
+	if err != nil {
+		return nil, err
+	}
+	dd, err := dataDir()
+	if err != nil {
+		rt.Close()
+		return nil, err
+	}
+	base, err := runtimeBase()
+	if err != nil {
+		rt.Close()
+		return nil, err
+	}
+	return &vmEnv{rt: rt, id: id, runDir: filepath.Join(base, id), vmDir: filepath.Join(dd, "vms", id),
+		store: &imgstore.Store{DataDir: dd}}, nil
+}

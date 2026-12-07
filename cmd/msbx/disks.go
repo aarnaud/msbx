@@ -76,6 +76,10 @@ func checkHostSpace(dir string, disks []plannedDisk, floorMiB int64) error {
 	if err != nil {
 		return err
 	}
+	var sfs syscall.Statfs_t
+	if syscall.Statfs(dir, &sfs) == nil && sfs.Type == 0x01021994 {
+		return fmt.Errorf("%s is on tmpfs: the VM disks would live in RAM; set MSBX_DATA_DIR to a disk-backed filesystem", dir)
+	}
 	floor := floorMiB << 20
 	if free < floor {
 		return fmt.Errorf("only %s free on the filesystem holding %s, below disks.host_free_floor (%s): free some space, or lower the floor in %s",

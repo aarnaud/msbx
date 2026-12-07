@@ -50,6 +50,7 @@ Package registries (phase h):
   cache reset [--yes]       wipe the registry cache and its database
 
 Disks (phase i):
+  doctor                    check KVM, Docker, the runner image (checksums), disk space, risky settings
   disk ls                   every msbx disk: apparent and allocated size, path; host free space
   cache-disk reset [--yes] [--stop]
                             recreate this workspace's cache disk empty (VM stopped)
@@ -110,6 +111,8 @@ func main() {
 		err = cmdInit(ctx, os.Args[2:])
 	case "cache":
 		err = cmdCache(ctx, os.Args[2:])
+	case "doctor":
+		err = cmdDoctor(ctx, os.Args[2:])
 	case "pause", "resume":
 		err = cmdPauseResume(ctx, os.Args[1], os.Args[2:])
 	case "disk":

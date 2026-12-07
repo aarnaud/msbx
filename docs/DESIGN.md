@@ -1029,3 +1029,46 @@ The guest clock was set 600 s behind, then the VM was paused for 2 s and resumed
 environment has no system bus and cannot actually suspend. The hostd log
 shows the fallback (`logind: no system bus ...; suspend detection by clock gap
 only`). Both need a run on a laptop.
+
+## 16. Doctor and teardown (phase k)
+
+### `msbx doctor`
+One line per check, and exit 1 if any check fails:
+- `/dev/kvm` opens read-write, and the user is in its group;
+- `/dev/net/tun` exists;
+- Docker: rootful or rootless, cgroup version, seccomp. Fail without seccomp; warn when
+  rootful, because the docker group is root-equivalent;
+- **runner image integrity:** every file under `/opt/msbx` is checked against the
+  build's `SHA256SUMS` in a tool container (nobody uid, no network). It reports the
+  kernel, CH and virtiofsd versions. This catches corruption or a partial
+  pull, not a malicious image: the manifest ships in the same image. The supply-chain pins
+  are enforced at build time;
+- free space against the floor, and the data filesystem type: fail on tmpfs
+  (`msbx` also refuses to start there), warn on network filesystems;
+- the system D-Bus for suspend handling;
+- registry proxy health;
+- per running VM: open policy (warn), forwards bound to non-loopback addresses
+  (warn), and allocated vs apparent disk sizes.
+
+On this host: 0 failures. 3 warnings: rootful Docker, 1.7 GB free, and no
+D-Bus.
+
+### Teardown
+Container mode keeps all per-VM state in one place:
+- the runner container, whose netns holds the tap, the nftables table, netd and the registry front;
+- the run dir (sockets);
+- the host daemon (forwards, sleep watcher) and its host-only dir;
+- the disks.
+
+The commands:
+- `stop` asks the runner for a graceful poweroff, removes the container, and stops the host
+  daemon, which closes the forward listeners. It deletes both dirs and keeps the disks.
+- `rm` also deletes the VM dir (upper, Docker disk). `rm --purge` also deletes the cache disk.
+- `rm --id ID` handles a VM whose workspace directory is gone. `msbx ls`
+  flags those VMs.
+
+`test/teardown.sh` (14 checks) checks that nothing is left after stop, rm and rm --purge, after a
+runner killed with `docker kill`, after `rm --id`, and after `run --once`. That means no container
+(including tool containers), host daemon process, run dir, host dir, forward listener (an immediate refusal), or
+temp disk. `stop` takes about 0.5 s with a guest shell, a background
+process and an HTTP server running.
