@@ -276,7 +276,14 @@ func homeInstall(args []string) error {
 		}
 	}
 	var installed []string
-	hasClaudeMD := false
+	// Agent instruction files: the user's own (from the profile) get the
+	// sandbox instructions appended; absent ones are linked to them.
+	instr := map[string]bool{
+		filepath.Join(cd, "CLAUDE.md"):           false,
+		filepath.Join(home, "AGENTS.md"):         false,
+		filepath.Join(home, ".codex/AGENTS.md"):  false,
+		filepath.Join(home, ".gemini/GEMINI.md"): false,
+	}
 	for _, e := range ents {
 		if e.dir {
 			if err := os.MkdirAll(e.dst, 0o755); err != nil {
@@ -300,23 +307,26 @@ func homeInstall(args []string) error {
 		if rel, err := filepath.Rel(home, e.dst); err == nil && !strings.HasPrefix(rel, "..") && !strings.HasPrefix(e.dst, cd+"/") {
 			installed = append(installed, rel)
 		}
-		if e.dst == filepath.Join(cd, "CLAUDE.md") {
-			hasClaudeMD = true
+		if _, ok := instr[e.dst]; ok {
+			instr[e.dst] = true
 		}
 	}
-	// The sandbox instructions always reach Claude Code: after the user's
-	// own CLAUDE.md, or as the whole file.
+	// The sandbox instructions always reach the agents: after the user's own
+	// file, or as the whole file (a link), unless something else is there.
 	if sb, err := os.ReadFile(agentsMD); err == nil {
-		cm := filepath.Join(cd, "CLAUDE.md")
-		if hasClaudeMD {
-			fh, err := os.OpenFile(cm, os.O_APPEND|os.O_WRONLY|unix.O_NOFOLLOW, 0)
-			if err != nil {
-				return err
+		for dst, fromProfile := range instr {
+			if fromProfile {
+				fh, err := os.OpenFile(dst, os.O_APPEND|os.O_WRONLY|unix.O_NOFOLLOW, 0)
+				if err != nil {
+					return err
+				}
+				_, _ = fh.Write(append([]byte("\n\n---\n\n"), sb...))
+				fh.Close()
+			} else if _, err := os.Lstat(dst); errors.Is(err, fs.ErrNotExist) {
+				if os.MkdirAll(filepath.Dir(dst), 0o755) == nil {
+					_ = os.Symlink(agentsMD, dst)
+				}
 			}
-			_, _ = fh.Write(append([]byte("\n\n---\n\n"), sb...))
-			fh.Close()
-		} else {
-			_ = os.Symlink(agentsMD, cm)
 		}
 	}
 	return os.WriteFile(manifest, []byte(strings.Join(installed, "\n")+"\n"), 0o600)

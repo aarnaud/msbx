@@ -37,12 +37,16 @@ echo "set number" > "$H/.config/nvim/init.lua"
 ln -s /etc/shadow "$H/.config/nvim/evil"
 echo "token=ghp_0123456789abcdef0123456789abcdef0123" > "$H/.config/leaky/conf"
 printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nx\n' > "$H/.ssh/id_ed25519"
+mkdir -p "$H/.codex" "$H/.gemini"
+echo "CODEX-RULES" > "$H/.codex/AGENTS.md"; echo 'model = "o4"' > "$H/.codex/config.toml"
+echo '{"tokens":{"access_token":"eyJabc"}}' > "$H/.codex/auth.json"
+echo '{"refresh_token":"1//abc"}' > "$H/.gemini/oauth_creds.json"; echo '{}' > "$H/.gemini/settings.json"
 cat > "$H/.config/msbx/config.yaml" <<EOF
 runtime: ${runtime:-container}
 disks:
   host_free_floor: ${floor:-10G}
 home:
-  files: ["~/.claude", "~/.config/nvim", "~/.config/leaky", "~/.ssh/id_ed25519"]
+  files: ["~/.claude", "~/.config/nvim", "~/.config/leaky", "~/.ssh/id_ed25519", "~/.codex", "~/.gemini"]
   env_passthrough: [MSBX_TEST_TOKEN]
 EOF
 export MSBX_TEST_TOKEN="tok-$$-$RANDOM-secret"
@@ -58,7 +62,7 @@ G() { "$M" exec --image "$image" -T -- sh -c "$1" 2>&1 | grep -v '^msbx: '; }  #
 
 # --- 1. Preview ------------------------------------------------------------------------
 out=$("$M" home show --image "$image" 2>&1)
-for r in "~/.claude/.credentials.json" "~/.config/leaky/conf" "~/.ssh/id_ed25519" "~/.config/nvim/evil"; do
+for r in "~/.claude/.credentials.json" "~/.config/leaky/conf" "~/.ssh/id_ed25519" "~/.config/nvim/evil" "~/.codex/auth.json" "~/.gemini/oauth_creds.json"; do
 	check "home show: refuses $r ($(grep -F "$r" <<<"$out" | sed 's/.*(//; s/)$//' | cut -c1-50))" grep -qF "refused:   $r" <<<"$out"
 done
 check "home show: settings.json sanitized (env, apiKeyHelper, hooks)" grep -q 'removed env, apiKeyHelper, hooks' <<<"$out"
@@ -72,6 +76,10 @@ check "settings.json: model kept; env, apiKeyHelper, hooks removed" bash -c "gre
 check "skills copied, script executable; other files copied" bash -c "grep -q 'rwxr-xr-x.*run.sh' <<<\"\$1\" && grep -q 'set number' <<<\"\$1\"" _ "$out"
 check "refused items are absent in the guest" bash -c "! grep -q PRESENT: <<<\"\$1\"" _ "$out"
 check "env passthrough reaches the session" grep -q "TOKEN=$MSBX_TEST_TOKEN" <<<"$out"
+out=$(G 'cat ~/.codex/AGENTS.md; echo ---; readlink ~/.gemini/GEMINI.md; cat ~/.codex/config.toml; ls ~/.codex ~/.gemini')
+check "Codex: user AGENTS.md + sandbox instructions, config copied" bash -c "grep -q CODEX-RULES <<<\"\$1\" && grep -q msbxctl <<<\"\$1\" && grep -q 'model = \"o4\"' <<<\"\$1\"" _ "$out"
+check "Gemini/Antigravity: GEMINI.md has the sandbox instructions" grep -q '^/etc/msbx/AGENTS.md$' <<<"$out"
+check "agent credential files not copied (auth.json, oauth_creds.json)" bash -c "! grep -q 'auth.json\|oauth_creds' <<<\"\$1\"" _ "$out"
 out=$(G "grep -rl '$MSBX_TEST_TOKEN' /var/cache/msbx \$HOME /etc /tmp /var/tmp 2>/dev/null | head -3; echo scanned")
 check "the passed token is on no guest disk ($(head -1 <<<"$out"))" test "$(head -1 <<<"$out")" = scanned
 

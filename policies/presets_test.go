@@ -18,6 +18,25 @@ func TestPresets(t *testing.T) {
 			}
 		}
 	}
+	// Each supported coding agent can work under balanced (API + token refresh).
+	have := map[string]bool{}
+	for _, r := range bal {
+		have[r.Host] = true
+	}
+	for agent, hosts := range map[string][]string{
+		"Claude Code":        {"api.anthropic.com", "platform.claude.com", "claude.ai"},
+		"Codex CLI":          {"api.openai.com", "auth.openai.com", "chatgpt.com"},
+		"Gemini/Antigravity": {"cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com"},
+	} {
+		for _, h := range hosts {
+			if !have[h] {
+				t.Errorf("balanced lacks %s (%s)", h, agent)
+			}
+		}
+	}
+	if have["statsig.anthropic.com"] {
+		t.Error("statsig.anthropic.com no longer exists (NXDOMAIN)")
+	}
 	if _, open, err = Preset("open"); err != nil || !open {
 		t.Fatalf("open: %v %v", open, err)
 	}

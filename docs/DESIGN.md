@@ -1368,3 +1368,40 @@ msbx ssh-proxy myproj.msbx    resolves the name, starts the VM if needed, pins i
 - disambiguated names for duplicate folder names;
 - a clear error for an image without sshd;
 - the `--install` Include, and `msbx ssh`.
+
+## 21. Coding agents under the balanced preset
+
+`balanced` lets each supported agent work in a session (API calls and token
+refresh) without approvals.
+
+| agent | hosts | source |
+|---|---|---|
+| Claude Code | `api.anthropic.com`, `platform.claude.com` (OAuth token exchange and refresh), `claude.ai` | code.claude.com/docs/en/network-config |
+| OpenAI Codex CLI | `api.openai.com` (API key), `auth.openai.com` (ChatGPT sign-in: token, refresh, revoke), `chatgpt.com` (`/backend-api/codex` in ChatGPT mode) | openai/codex source: `login/src/server.rs`, `login/src/auth/manager.rs`, `model-provider-info/src/lib.rs` |
+| Gemini CLI, Antigravity CLI | `cloudcode-pa.googleapis.com` (Code Assist backend), `generativelanguage.googleapis.com` (API key), `oauth2.googleapis.com` (refresh), `www.googleapis.com` (userinfo) | google-gemini/gemini-cli source: `code_assist/server.ts`, `oauth2.ts` |
+
+- **Left out on purpose:**
+  - interactive login pages: `claude.com`, hCaptcha, `accounts.google.com`. Sign in on the
+    host and pass a token in;
+  - auto-update downloads such as `downloads.claude.ai`: bake the agent into the image instead;
+  - telemetry and error reporting (Datadog, `play.googleapis.com`): they fail fast and the agents carry on.
+- **Gone:** `statsig.anthropic.com` no longer resolves (NXDOMAIN), so it was removed.
+- **Antigravity:** its own documentation (`antigravity.google`) could not be read from the
+  build environment, because the outer firewall blocks it. Antigravity replaces Gemini CLI for Google accounts, and
+  the Code Assist hosts are expected to cover it. Anything else it needs goes through
+  `msbxctl request-access`.
+- **SNI filtering is host-level:** `chatgpt.com` and `www.googleapis.com` are broad
+  sites, not only API paths. Any model API is an exfiltration path for data the agent can
+  read anyway; the network policy limits where data goes, not what an allowed API receives.
+- **Home profile:** the agents' credential files (`~/.codex/auth.json`,
+  `~/.gemini/oauth_creds.json`, `google_accounts.json`,
+  `application_default_credentials.json`) are refused like `~/.claude/.credentials.json`.
+  The user's `~/AGENTS.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`, when copied, get
+  the sandbox instructions appended, as CLAUDE.md does. When absent, they link to them.
+
+Tested (`test/policy.sh` §13 and `test/home.sh`):
+- every host is in the policy;
+- the guest reaches over TLS the hosts this machine can reach: `api.anthropic.com`,
+  `platform.claude.com`, `cloudcode-pa.googleapis.com` and `oauth2.googleapis.com`. The OpenAI hosts
+  are blocked by this environment's outer firewall and were skipped;
+- the instruction files and the credential-file refusals.

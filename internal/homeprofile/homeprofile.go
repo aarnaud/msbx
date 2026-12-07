@@ -39,7 +39,13 @@ const (
 var ManagedClaude = []string{"settings.json", "settings.local.json", "CLAUDE.md", "skills", "commands", "agents", "hooks", "plugins", "output-styles"}
 
 var secretDirs = map[string]bool{".ssh": true, ".gnupg": true, ".aws": true, ".azure": true, ".kube": true, ".docker": true, ".password-store": true, ".gcloud": true}
-var secretNames = map[string]bool{".credentials.json": true, ".git-credentials": true, ".netrc": true, ".pgpass": true, ".pypirc": true, "credentials": true, ".claude.json": true}
+var secretNames = map[string]bool{
+	".credentials.json": true, ".claude.json": true, // Claude Code
+	"auth.json":        true,                               // Codex CLI (~/.codex/auth.json: ChatGPT / API tokens)
+	"oauth_creds.json": true, "google_accounts.json": true, // Gemini CLI / Antigravity
+	"application_default_credentials.json": true, // gcloud
+	".git-credentials":                     true, ".netrc": true, ".pgpass": true, ".pypirc": true, "credentials": true,
+}
 var secretExt = map[string]bool{".pem": true, ".key": true, ".p12": true, ".pfx": true, ".kdbx": true, ".gpg": true, ".asc": true}
 
 var secretContent = []*regexp.Regexp{

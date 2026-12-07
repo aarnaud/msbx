@@ -59,7 +59,8 @@ msbx run IMAGE           # disposable VM from any image (interactive; --once for
 
 The guest sees only the workspace (at the same path as on the host), never
 $HOME or the Docker socket. Its network is deny-by-default (`policies/`
-holds the `locked`, `balanced` and `open` presets).
+holds the `locked`, `balanced` and `open` presets). `balanced`, the default, lets Claude
+Code, OpenAI Codex CLI and Gemini CLI / Antigravity work out of the box.
 npm, pip/uv, Go, cargo and Debian APT go through a shared caching proxy that hides
 versions younger than the cooldown (`registries.cooldown` in `.msbx.yaml`,
 default 3 days, 7 for npm). Direct access to the public registries is blocked.

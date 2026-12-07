@@ -61,7 +61,8 @@ disks:
 
 policy:
   # locked: only the model API and the registry front.
-  # balanced: plus code hosts, docs, container registries (default).
+  # balanced: plus what Claude Code, OpenAI Codex CLI and Gemini CLI /
+  # Antigravity need to work, code hosts, docs, container registries (default).
   # open: all public TCP (still no UDP/ICMP/IPv6, no private ranges).
   # The presets are in policies/*.yaml.
   preset: balanced
@@ -130,6 +131,8 @@ home:
   # the shell running msbx. Names only: values are never stored.
   env_passthrough: []
   #  - CLAUDE_CODE_OAUTH_TOKEN      # from `claude setup-token` on your machine
+  #  - OPENAI_API_KEY               # Codex CLI in API-key mode
+  #  - GEMINI_API_KEY               # Gemini CLI with an API key
   #  - GH_TOKEN
   # Keep "hooks" in the copied Claude settings.json (they run in the guest).
   claude_hooks: false

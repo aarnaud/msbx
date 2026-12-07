@@ -102,5 +102,18 @@ check "pending requests are capped ($out)" grep -q 'too many pending' <<<"$out"
 sed -i 's/preset: locked/preset: balanced/' .msbx.yaml
 check "balanced preset allows $HOST" reach
 
+# 13. balanced: Claude Code, Codex CLI, Gemini CLI / Antigravity can work.
+pol=$(G msbxctl policy)
+for h in api.anthropic.com platform.claude.com claude.ai api.openai.com auth.openai.com chatgpt.com cloudcode-pa.googleapis.com generativelanguage.googleapis.com oauth2.googleapis.com www.googleapis.com; do
+	check "balanced allows $h" grep -q "$h:443" <<<"$pol"
+done
+# Live, where this test machine itself can reach the host (an outer
+# firewall may not allow them all).
+for h in api.anthropic.com platform.claude.com cloudcode-pa.googleapis.com oauth2.googleapis.com api.openai.com chatgpt.com; do
+	if ! curl -s -o /dev/null --max-time 5 "https://$h/"; then echo "SKIP  live $h (not reachable from this machine)"; continue; fi
+	code=$(G curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$h/" | tail -1)
+	check "guest reaches $h over TLS (HTTP $code)" grep -q '^[1-5][0-9][0-9]$' <<<"$code"
+done
+
 echo "---- $pass passed, $fail failed"
 [ "$fail" = 0 ]

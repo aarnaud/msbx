@@ -5,11 +5,31 @@
 # cooldown, and direct access to the registries is blocked.
 include: locked
 rules:
-  # AI provider APIs
-  - api.anthropic.com:443
-  - statsig.anthropic.com:443
-  - api.openai.com:443
-  - generativelanguage.googleapis.com:443
+  # Coding agents: what each needs to work in a session (API calls, token
+  # refresh). Logging in happens in your browser on the host; prefer passing
+  # a token in (home.env_passthrough). Not listed on purpose: auto-update
+  # downloads (bake the agent into the image instead), telemetry and error
+  # reporting (they fail fast and the agents carry on).
+  #
+  # Claude Code (code.claude.com/docs/en/network-config)
+  - api.anthropic.com:443        # API, WebFetch domain check (locked has it too)
+  - platform.claude.com:443      # OAuth token exchange / refresh (Console and claude.ai accounts)
+  - claude.ai:443                # claude.ai account authentication
+  # OpenAI Codex CLI (openai/codex: login/src/server.rs, auth/manager.rs,
+  # model-provider-info/src/lib.rs)
+  - api.openai.com:443           # API-key mode (https://api.openai.com/v1)
+  - auth.openai.com:443          # "Sign in with ChatGPT": token exchange, refresh
+  - chatgpt.com:443              # ChatGPT-login mode model API (chatgpt.com/backend-api/codex)
+  # Google: Gemini CLI, Antigravity CLI (google-gemini/gemini-cli:
+  # code_assist/server.ts, oauth2.ts; @google/genai for API keys).
+  # Antigravity's own hosts are not documented where we could read them;
+  # it replaces Gemini CLI for Google accounts and is expected to use the
+  # same Code Assist backend: request more with msbxctl if it needs them.
+  - cloudcode-pa.googleapis.com:443        # Gemini Code Assist backend (Google sign-in)
+  - generativelanguage.googleapis.com:443  # Gemini API (GEMINI_API_KEY)
+  - oauth2.googleapis.com:443              # OAuth token refresh (google-auth-library)
+  - www.googleapis.com:443                 # OAuth userinfo
+  # Other model APIs
   - api.mistral.ai:443
 
   # Code hosts: git over HTTPS, API, release assets
