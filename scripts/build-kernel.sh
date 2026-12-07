@@ -2,8 +2,9 @@
 # Reproducible guest kernel build.
 #
 #   scripts/build-kernel.sh          build build/vmlinux from the pinned tarball
-#   scripts/build-kernel.sh --pin    verify kernel.org's signed sha256sums.asc with
-#                                    the pinned signing keys, print KERNEL_SHA256
+#   scripts/build-kernel.sh --pin    verify the tarball's developer signature
+#                                    (linux-X.tar.sign) against the pinned keys,
+#                                    print KERNEL_SHA256
 #
 # The build runs in a container from the pinned Debian image, with
 # SOURCE_DATE_EPOCH, KBUILD_BUILD_{USER,HOST,TIMESTAMP} fixed, so two builds of
@@ -27,20 +28,28 @@ fetch() {
 }
 
 if [ "${1:-}" = "--pin" ]; then
+  # Trust anchor: the release developer's signature over the *uncompressed*
+  # tarball (linux-X.tar.sign), checked against pinned primary-key
+  # fingerprints. kernel.org's sha256sums.asc is signed by an automated key,
+  # so it is not used.
   fetch
   gnupghome="$(mktemp -d)"; trap 'rm -rf "$gnupghome"' EXIT
-  curl -fsSL --proto '=https' -o "$cache/sha256sums.asc" "$url_base/sha256sums.asc"
+  curl -fsSL --proto '=https' -o "$cache/linux-${KERNEL_VERSION}.tar.sign" "$url_base/linux-${KERNEL_VERSION}.tar.sign"
   for k in $KERNEL_SIGNING_KEYS; do
-    curl -fsSL --proto '=https' "https://git.kernel.org/pub/scm/docs/kernel/pgpkeys.git/plain/keys/${k}.asc" \
-      | gpg --homedir "$gnupghome" --batch --import
+    curl -fsSL --proto '=https' "https://git.kernel.org/pub/scm/docs/kernel/pgpkeys.git/plain/keys/${k: -16}.asc" \
+      | gpg --homedir "$gnupghome" --batch --quiet --import 2>/dev/null
   done
-  gpg --homedir "$gnupghome" --batch --status-fd 1 --verify "$cache/sha256sums.asc" 2>/dev/null \
-    | grep -E "^\[GNUPG:\] VALIDSIG ($(echo "$KERNEL_SIGNING_KEYS" | tr ' ' '|'))" >/dev/null \
-    || { echo "sha256sums.asc: no valid signature from a pinned key" >&2; exit 1; }
-  sum="$(awk -v f="$tarball" '$2==f {print $1}' "$cache/sha256sums.asc")"
-  [ -n "$sum" ] || { echo "$tarball not listed in sha256sums.asc" >&2; exit 1; }
-  echo "$sum  $cache/$tarball" | sha256sum -c -
-  echo "KERNEL_SHA256=$sum   # put this in versions.env"
+  # VALIDSIG's last field is the primary key fingerprint.
+  signer="$(xz -dc "$cache/$tarball" \
+    | gpg --homedir "$gnupghome" --batch --status-fd 1 --verify "$cache/linux-${KERNEL_VERSION}.tar.sign" - 2>/dev/null \
+    | awk '$2=="VALIDSIG" {print $NF}')"
+  case " $KERNEL_SIGNING_KEYS " in
+    *" $signer "*) [ -n "$signer" ] ;;
+    *) false ;;
+  esac || { echo "$tarball: no valid signature from a pinned key (got '${signer:-none}')" >&2; exit 1; }
+  sum="$(sha256sum "$cache/$tarball" | cut -d' ' -f1)"
+  echo "signed by $signer"
+  echo "KERNEL_SHA256=$sum"
   exit 0
 fi
 
