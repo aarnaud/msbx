@@ -86,8 +86,14 @@ type GuestConfig struct {
 	Workspace string `json:"workspace,omitempty"`
 	// ClaudeState: Claude Code's config dir on the cache disk
 	// (CLAUDE_CONFIG_DIR=/var/cache/msbx/claude), so sessions survive msbx rm.
-	ClaudeState       bool `json:"claude_state,omitempty"`
-	WorkspaceReadOnly bool `json:"workspace_ro,omitempty"`
+	ClaudeState bool `json:"claude_state,omitempty"`
+	// SSH: run the image's sshd on the guest loopback for msbx ssh-proxy
+	// (editors over SSH). SSHAuthorizedKey: msbx's public key; SSHAcceptEnv:
+	// variable names sessions may receive (home.env_passthrough).
+	SSH               bool     `json:"ssh,omitempty"`
+	SSHAuthorizedKey  string   `json:"ssh_authorized_key,omitempty"`
+	SSHAcceptEnv      []string `json:"ssh_accept_env,omitempty"`
+	WorkspaceReadOnly bool     `json:"workspace_ro,omitempty"`
 
 	// AgentsMD: instructions for coding agents, written to
 	// /etc/msbx/AGENTS.md and linked from the guest user's home.

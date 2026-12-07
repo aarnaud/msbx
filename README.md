@@ -78,6 +78,30 @@ sessions live on the workspace's cache disk and survive `msbx rm`. Settings, hoo
 are reset from your profile at every start. `msbx home show` previews the profile;
 `msbx claude export DIR` copies transcripts out to read.
 
+Editors over SSH (Zed, VS Code Remote-SSH): if the image has `openssh-server`,
+each VM runs it on its own loopback. You reach it through msbx's sockets, with no
+network port:
+
+```sh
+msbx ssh-config --install            # once: Include ~/.config/msbx/ssh/config from ~/.ssh/config
+ssh myproj.msbx                      # any VM by workspace folder name (msbx ls); starts it if stopped
+zed ssh://myproj.msbx/home/me/Devs/myproj
+```
+
+The guest can't download Zed's remote server (its network is filtered), so let Zed
+upload it. In Zed's `settings.json`:
+
+```json
+"ssh_connections": [
+  { "host": "myproj.msbx", "upload_binary_over_ssh": true,
+    "projects": [{ "paths": ["/home/me/Devs/myproj"] }] }
+]
+```
+
+If msbx runs in a dev container and Zed runs on your laptop, run
+`msbx ssh-config --remote <container-ssh-host>`. It prints the laptop's block; add the
+laptop's public key to `ssh_keys:` in `~/.config/msbx/config.yaml`.
+
 `msbx doctor` checks the host. `runtime: host` (in `~/.config/msbx/config.yaml`)
 needs a one-time `msbx host-setup` by an administrator.
 

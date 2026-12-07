@@ -50,6 +50,9 @@ Package registries (phase h):
   cache reset [--yes]       wipe the registry cache and its database
 
 Disks (phase i):
+  ssh [-- args]             ssh into the workspace VM (the image's sshd; no network listener)
+  ssh-config [--install]    write the "Host *.msbx" ssh config (editors: ssh://<name>.msbx/<path>)
+  ssh-proxy NAME.msbx       ProxyCommand used by that config
   home show | sync          the home profile (config home:, user config only) sent to the guest at every start
   claude export DIR         copy the guest's Claude Code transcripts to DIR (read-only use)
   doctor                    check KVM, Docker, the runner image (checksums), disk space, risky settings
@@ -114,6 +117,12 @@ func main() {
 		err = cmdInit(ctx, os.Args[2:])
 	case "cache":
 		err = cmdCache(ctx, os.Args[2:])
+	case "ssh":
+		err = cmdSSH(ctx, os.Args[2:])
+	case "ssh-proxy":
+		err = cmdSSHProxy(ctx, os.Args[2:])
+	case "ssh-config":
+		err = cmdSSHConfig(ctx, os.Args[2:])
 	case "home":
 		err = cmdHome(ctx, os.Args[2:])
 	case "claude":

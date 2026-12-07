@@ -1309,3 +1309,62 @@ host-side credential injection (the spec's later MITM phase) would remove even t
 - export (transcripts only, a planted symlink and other files not exported);
 - the clean rules;
 - the host home byte-for-byte unchanged, and `home:` refused in a workspace file.
+
+## 20. SSH for editors (Zed, VS Code Remote-SSH), without a listener
+
+```
+zed ssh://myproj.msbx/path   ssh myproj.msbx
+        |  ~/.ssh/config: Include ~/.config/msbx/ssh/config -> Host *.msbx, ProxyCommand msbx ssh-proxy %n
+        v
+msbx ssh-proxy myproj.msbx    resolves the name, starts the VM if needed, pins its host key,
+        |                     then splices stdin/stdout onto
+        v
+<run dir>/forward.sock -> vsock -> guest agent -> 127.0.0.1:22 -> the image's sshd
+```
+
+- **Unix sockets only, no TCP port.** The proxy reuses the port-forward path:
+  `{"port":22}` header, then raw bytes. Nothing listens on the host network.
+  Guest sshd binds `127.0.0.1:22`, and the tap only lets the guest reach netd anyway.
+- **Many VMs, one config:** `Host *.msbx`.
+  - Each VM is `<workspace folder name>.msbx`, `<name>-<id4>.msbx` when two folders
+    share a name, or `<id>.msbx`. `msbx ls` shows the names.
+  - Every VM records its workspace (and the image it last ran) in its VM dir, so a
+    stopped VM resolves and is started on demand with the same image.
+- **Guest sshd is the image's own** (`openssh-server`); msbx installs nothing.
+  - The init writes `/etc/msbx/ssh/sshd_config` at boot and supervises sshd, restarting it
+    with backoff. msbx reports it running only once port 22 accepts.
+  - Without sshd in the image, `ssh` fails with "the image has no sshd". `ssh: false`
+    turns it off.
+- **Hardening:**
+  - **keys:** public key only; msbx's own ed25519 key (`~/.config/msbx/ssh/id_ed25519`), plus
+    `ssh_keys:` (user config only), each line in a root-owned `authorized_keys` with
+    `restrict,pty`;
+  - **refused:** passwords, root, agent / X11 / TCP / unix-socket forwarding and tunnels
+    (sshd config and client config);
+  - **user environment:** `PermitUserEnvironment no`;
+  - **host key:** generated once per workspace, root-only, on the cache disk, so it is stable
+    across `msbx rm` and changes after `rm --purge` or `cache-disk reset`. The proxy writes it to msbx's
+    own `known_hosts` before ssh verifies it: `StrictHostKeyChecking yes`;
+  - **login name:** your host user name. A passwd entry with that name and uid is added if the image
+    calls the uid something else, and a locked shadow entry is unlocked (`*`), because
+    `UsePAM no` refuses `!` even for key logins. These edits land in the overlay only.
+- **Session environment:** identical to `msbx exec`. The registry front, cache
+  dirs and `CLAUDE_CONFIG_DIR` go in sshd `SetEnv`. `home.env_passthrough`
+  variables go through `SendEnv`/`AcceptEnv`, from the environment of the program
+  running ssh.
+- **Editor on another machine** (msbx in a dev container, Zed on the laptop):
+  `msbx ssh-config --remote <host>` prints a block whose `ProxyCommand` hops over ssh to
+  this machine. It carries the `MSBX_*` paths, because sshd sessions do not inherit a
+  container's environment. The laptop's public key goes into `ssh_keys:`. Its own
+  known_hosts pins with `accept-new`; the hop itself is already an authenticated ssh connection.
+
+### Tested (`test/ssh.sh`, 19 checks, throwaway HOME)
+- two VMs at once through one config, both reachable (a first connection to a running VM takes about 80 ms);
+- the user and the environment, env passthrough, and a pinned host key;
+- sftp;
+- no new host TCP listener, and sshd on guest loopback only;
+- agent forwarding, `-R`, `-L`, root and passwords refused;
+- a stopped VM started by `ssh`;
+- disambiguated names for duplicate folder names;
+- a clear error for an image without sshd;
+- the `--install` Include, and `msbx ssh`.

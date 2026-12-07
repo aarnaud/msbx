@@ -164,6 +164,9 @@ func (a *agent) handle(f *os.File) {
 			return
 		}
 		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true})
+	case session.OpSSHInfo:
+		run, key, e := sshInfo()
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, SSH: &session.SSHInfo{Running: run, HostKey: key, Error: e}})
 	case session.OpHomeSync:
 		a.handleHomeSync(conn, &req)
 	case session.OpClaudeExport:

@@ -46,7 +46,8 @@ home:
   env_passthrough: [MSBX_TEST_TOKEN]
 EOF
 export MSBX_TEST_TOKEN="tok-$$-$RANDOM-secret"
-snapshot() { (cd "$H" && find . -path ./.config/msbx -prune -o \( -type f -o -type l \) -print0 | sort -z | xargs -0 sha256sum 2>/dev/null; find . | sort); }
+# (~/.config/msbx is msbx's own state on the host: its ssh key, known_hosts.)
+snapshot() { (cd "$H" && find . -path ./.config/msbx -prune -o \( -type f -o -type l \) -print0 | sort -z | xargs -0 sha256sum 2>/dev/null; find . -path ./.config/msbx -prune -o -print | sort); }
 before=$(snapshot)
 
 mkdir -p "$ws" && git -C "$ws" init -q

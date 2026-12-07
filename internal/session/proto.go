@@ -56,6 +56,8 @@ const (
 	// OpClaudeExport: Claude Code session transcripts (projects/**.jsonl)
 	// as a tar in Stdout frames, then an Exit frame.
 	OpClaudeExport = "claude-export"
+	// OpSSHInfo: whether the guest sshd runs, and its host key.
+	OpSSHInfo = "ssh-info"
 )
 
 // TrimResult: one filesystem trimmed.
@@ -118,6 +120,7 @@ type Response struct {
 	Trim     []TrimResult `json:"trim,omitempty"`
 	Disks    []DiskUsage  `json:"disks,omitempty"`
 	Bytes    uint64       `json:"bytes,omitempty"` // cache-clean: freed; growfs: new size
+	SSH      *SSHInfo     `json:"ssh,omitempty"`
 }
 
 // Port is a TCP socket listening in the guest.
@@ -211,3 +214,10 @@ func (r *Ring) Write(p []byte) {
 }
 
 func (r *Ring) Bytes() []byte { return append([]byte(nil), r.buf...) }
+
+// SSHInfo: the guest sshd (OpSSHInfo).
+type SSHInfo struct {
+	Running bool   `json:"running"`
+	HostKey string `json:"host_key,omitempty"` // "ssh-ed25519 AAAA... comment"
+	Error   string `json:"error,omitempty"`
+}

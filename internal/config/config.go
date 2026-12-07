@@ -32,6 +32,8 @@ type File struct {
 	Policy      *PolicyFile     `yaml:"policy"`
 	Registries  *RegistriesFile `yaml:"registries"`
 	Home        *HomeFile       `yaml:"home"`
+	SSH         *bool           `yaml:"ssh"`      // run the image's sshd for msbx ssh-proxy (default true)
+	SSHKeys     []string        `yaml:"ssh_keys"` // extra public keys for the guests\' sshd (user config only)
 }
 
 // HomeFile: what of the host user's home the guests get (user config only:
@@ -80,6 +82,8 @@ type Config struct {
 	DNSRefusal  string
 	Registries  Registries
 	Home        Home
+	SSH         bool
+	SSHKeys     []string
 
 	// Source of each key: "default", "flag", a file path.
 	Sources map[string]string
@@ -119,6 +123,7 @@ func Defaults(h Host) *Config {
 		UpperMiB: 50 << 10, DockerMiB: 100 << 10, CacheMiB: 50 << 10, FloorMiB: 10 << 10,
 		Preset: "balanced", DNSRefusal: "refused", Registries: defaultRegistries(),
 		Home:    Home{GitIdentity: true, ClaudeState: true},
+		SSH:     true,
 		Sources: map[string]string{},
 	}
 	for _, k := range Keys {
@@ -128,7 +133,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -161,6 +166,9 @@ func Load(h Host, workspace string, flags *File) (*Config, error) {
 		dec.KnownFields(true)
 		if err := dec.Decode(&f); err != nil && err.Error() != "EOF" {
 			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		if f.SSHKeys != nil && p != UserConfigPath() {
+			return nil, fmt.Errorf("%s: ssh_keys: is only accepted in %s (keys grant access to every VM)", p, UserConfigPath())
 		}
 		if f.Home != nil && p != UserConfigPath() {
 			return nil, fmt.Errorf("%s: home: is only accepted in %s (a repository must not choose which host files enter a VM)", p, UserConfigPath())
@@ -247,6 +255,15 @@ func (c *Config) apply(f *File, src string) error {
 			return err
 		}
 	}
+	if f.SSH != nil {
+		c.SSH, c.Sources["ssh"] = *f.SSH, src
+	}
+	for _, k := range f.SSHKeys {
+		if !sshKeyRe.MatchString(strings.TrimSpace(k)) {
+			return fmt.Errorf("ssh_keys (%s): %q is not a public key line (type base64 [comment])", src, k)
+		}
+		c.SSHKeys = append(c.SSHKeys, strings.TrimSpace(k))
+	}
 	if h := f.Home; h != nil {
 		if h.GitIdentity != nil {
 			c.Home.GitIdentity, c.Sources["home.git_identity"] = *h.GitIdentity, src
@@ -321,6 +338,8 @@ func (c *Config) Value(key string) string {
 		return FormatMiB(c.CacheMiB)
 	case "disks.host_free_floor":
 		return FormatMiB(c.FloorMiB)
+	case "ssh":
+		return strconv.FormatBool(c.SSH)
 	case "home.git_identity":
 		return strconv.FormatBool(c.Home.GitIdentity)
 	case "home.files":
@@ -581,3 +600,5 @@ func humanDur(d string) string {
 }
 
 var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+var sshKeyRe = regexp.MustCompile(`^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) [A-Za-z0-9+/]+=*( [^\n]*)?$`)

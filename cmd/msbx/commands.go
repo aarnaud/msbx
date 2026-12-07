@@ -256,7 +256,7 @@ func cmdLs(ctx context.Context, args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tSESSIONS\tUPPER (used/size)\tWORKSPACE")
+	fmt.Fprintln(tw, "ID\tSTATE\tSESSIONS\tUPPER (used/size)\tSSH\tWORKSPACE")
 	for _, v := range vms {
 		id := v.Labels["msbx.id"]
 		state, sessions := "stopped", "-"
@@ -282,7 +282,7 @@ func cmdLs(ctx context.Context, args []string) error {
 		if _, err := os.Stat(wsl); err != nil {
 			wsl += " (gone: msbx rm --id " + id + ")"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", id, state, sessions, diskUsage(filepath.Join(dd, "vms", id, "upper.ext4")), wsl)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", id, state, sessions, diskUsage(filepath.Join(dd, "vms", id, "upper.ext4")), sshName(id), wsl)
 	}
 	return tw.Flush()
 }

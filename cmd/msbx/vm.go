@@ -139,6 +139,15 @@ func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
 		return nil, err
 	}
 	id := vmID(ws)
+	// No image chosen (flag or config): the one this VM last ran, so a VM
+	// started with --image keeps it (msbx ssh-proxy restarts, plain msbx).
+	if cfg.Sources["image"] == config.SourceDefault {
+		if b, err := os.ReadFile(filepath.Join(st.DataDir, "vms", id, "image")); err == nil {
+			if ref := strings.TrimSpace(string(b)); ref != "" {
+				cfg.Image, cfg.Sources["image"] = ref, "last run of this VM"
+			}
+		}
+	}
 	return &vmEnv{
 		rt: rt, info: info, store: st, cfg: cfg, ws: ws, cwd: workspace.WorkingDir(ws, cwd), id: id,
 		runDir: filepath.Join(base, id), vmDir: filepath.Join(st.DataDir, "vms", id),
@@ -303,6 +312,16 @@ func (e *vmEnv) start(ctx context.Context) error {
 		Workspace:  e.ws,
 		// Claude state on the cache disk (sessions survive rm).
 		ClaudeState: e.cfg.Home.ClaudeState,
+	}
+	recordWorkspace(e.vmDir, e.ws) // <name>.msbx resolves even when the VM is stopped
+	_ = os.WriteFile(filepath.Join(e.vmDir, "image"), []byte(e.cfg.Image+"\n"), 0o660)
+	if e.cfg.SSH {
+		if pub, err := ensureSSHKey(); err == nil {
+			keys := append([]string{pub}, e.cfg.SSHKeys...)
+			gcfg.SSH, gcfg.SSHAuthorizedKey, gcfg.SSHAcceptEnv = true, strings.Join(keys, "\n"), e.cfg.Home.EnvPassthrough
+		} else {
+			fmt.Fprintf(os.Stderr, "msbx: ssh disabled for this VM: %v\n", err)
+		}
 	}
 	if spec, err := effectiveSpec(e.cfg, e.vmDir); err == nil {
 		gcfg.AgentsMD = agentsmd.Render(e.ws, spec, cooldownText(e.cfg))

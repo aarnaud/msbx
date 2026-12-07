@@ -115,6 +115,7 @@ func main() {
 		if err := startForwarder(); err != nil {
 			fatal(host, "port forwarder: %v", err)
 		}
+		go startSSHD(cfg) // off the boot path (host key generation)
 		host.event(proto.EventAgentReady)
 		select {}
 	}

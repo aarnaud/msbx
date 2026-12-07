@@ -157,3 +157,25 @@ func TestHomeOnlyInUserConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHKeys(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	ws := t.TempDir()
+	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wmN/Cr3JXqmLW7u+g9pTh+wyqDHpSQEIQczXkVx9q laptop"
+	_ = os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("ssh_keys: [\""+key+"\"]\n"), 0o644)
+	if _, err := Load(Host{CPUs: 2, MemMiB: 8192}, ws, nil); err == nil {
+		t.Fatal("ssh_keys in a workspace file must be refused")
+	}
+	os.Remove(filepath.Join(ws, ".msbx.yaml"))
+	_ = os.MkdirAll(filepath.Join(xdg, "msbx"), 0o755)
+	_ = os.WriteFile(filepath.Join(xdg, "msbx", "config.yaml"), []byte("ssh_keys: [\""+key+"\"]\n"), 0o644)
+	c, err := Load(Host{CPUs: 2, MemMiB: 8192}, ws, nil)
+	if err != nil || len(c.SSHKeys) != 1 || !c.SSH {
+		t.Fatalf("%v %+v", err, c.SSHKeys)
+	}
+	_ = os.WriteFile(filepath.Join(xdg, "msbx", "config.yaml"), []byte("ssh_keys: [\"command=\\\"rm -rf /\\\" "+key+"\"]\n"), 0o644)
+	if _, err := Load(Host{CPUs: 2, MemMiB: 8192}, ws, nil); err == nil {
+		t.Error("a key line with options must be refused")
+	}
+}

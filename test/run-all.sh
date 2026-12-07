@@ -5,7 +5,7 @@
 # Needs MSBX_RUNTIME_DIR / MSBX_DATA_DIR as for the single suites.
 cd "$(dirname "$0")/.." || exit 1
 export PATH="/usr/local/go/bin:$PATH"
-suites="${SUITES:-workspace.sh session.py forward.sh network.sh policy.sh registry.sh disks.sh suspend.sh home.sh teardown.sh}"
+suites="${SUITES:-workspace.sh session.py forward.sh network.sh policy.sh registry.sh disks.sh suspend.sh home.sh ssh.sh teardown.sh}"
 rc=0
 for t in $suites; do
 	t0=$(date +%s)
