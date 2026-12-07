@@ -70,6 +70,22 @@ Tests (need KVM and Docker): `test/run-all.sh` runs every acceptance suite
 (190 checks); with `MSBX_TEST_RUNTIME=host` in `test/images/hostharness` they
 run against host mode. `test/bench-modes.sh` compares the two modes.
 
+## CI and the published image
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+1. **check:** gofmt, `go vet`, `go test -race`.
+2. **image:** builds the binaries, the guest kernel (cached by its pins) and
+   `msbx-runner`, then verifies the image against its `SHA256SUMS`.
+3. **acceptance:** enables `/dev/kvm` on the GitHub-hosted runner and runs
+   `test/run-all.sh` against that image, in container mode.
+4. **publish:** pushes the tested image, unchanged apart from OCI labels, on `main` and
+   `v*` tags, with a build provenance attestation:
+   `ghcr.io/<owner>/msbx-runner:{latest,main,sha-<commit>,<version>}`.
+
+To use it: `docker pull ghcr.io/<owner>/msbx-runner:latest`, then pass
+`--runner-image ghcr.io/<owner>/msbx-runner:latest`. You can check it with
+`gh attestation verify oci://ghcr.io/<owner>/msbx-runner:latest --owner <owner>`.
+
 ## Layout
 - `cmd/msbx` host CLI · `cmd/msbx-runner` container entrypoint · `cmd/msbx-init` guest PID 1
 - `internal/chapi` Cloud Hypervisor REST client · `internal/hvsock` vsock `CONNECT` dialer · `internal/dockerrt` Docker Engine API
