@@ -26,11 +26,28 @@ import (
 	"msbx/internal/config"
 )
 
+// Caps: a whole ~/.claude config (skills, plugins with their marketplace
+// checkouts) is tens of MiB and thousands of files.
 const (
-	MaxFile    = 2 << 20
-	MaxTotal   = 16 << 20
-	MaxEntries = 4000
+	MaxFile    = 32 << 20
+	MaxTotal   = 256 << 20
+	MaxEntries = 20000
 )
+
+// claudeRuntime: Claude Code's own state under ~/.claude, skipped (not
+// refused) when the user lists ~/.claude: it is large, private, and the
+// guest keeps its own (sessions persist on the cache disk).
+var claudeRuntime = map[string]bool{
+	"projects": true, "file-history": true, "sessions": true, "session-env": true,
+	"shell-snapshots": true, "history.jsonl": true, "debug": true, "cache": true,
+	"telemetry": true, "statsig": true, "jobs": true, "backups": true, "paste-cache": true,
+	"daemon": true, "daemon.log": true, "tasks": true, "todos": true, "plans": true, "ide": true,
+	"stats-cache.json": true, ".last-cleanup": true, "local": true,
+}
+
+// ClaudeCredentials: the login (OAuth tokens), sent only with
+// home.claude_credentials and installed only if the guest has none.
+const ClaudeCredentials = ".credentials.json"
 
 // ManagedClaude: Claude Code config the guest gets fresh at every start
 // (replaced from the profile, or removed): settings that can run commands,
@@ -71,6 +88,7 @@ type Profile struct {
 	Refused  []Refusal
 	Bytes    int64
 	Sanitize []string // notes on what was removed from sanitized files
+	Skipped  []string // Claude Code runtime state not sent (not an error)
 }
 
 func secretPath(rel string) string {
@@ -84,6 +102,8 @@ func secretPath(rel string) string {
 	switch {
 	case secretDirs[base]:
 		return "secret directory " + base
+	case base == ClaudeCredentials:
+		return "your Claude login (set home.claude_credentials: true to send it)"
 	case secretNames[base]:
 		return "credential file " + base
 	case secretExt[strings.ToLower(path.Ext(base))]:
@@ -94,7 +114,35 @@ func secretPath(rel string) string {
 	return ""
 }
 
+// secretHints: a literal every secretContent pattern needs; a file
+// without any of them skips the regexps (Go's regexp is slow on \b and
+// large inputs: a whole ~/.claude is tens of MiB).
+var secretHints = [][]byte{
+	[]byte("PRIVATE KEY-----"), []byte("ghp_"), []byte("gho_"), []byte("ghs_"), []byte("ghu_"),
+	[]byte("ghr_"), []byte("github_pat_"), []byte("sk-"), []byte("AKIA"), []byte("xox"),
+	[]byte("glpat-"), []byte("AIza"), []byte("uthToken"), []byte("UTHTOKEN"), []byte("uthtoken"),
+}
+
 func secretData(b []byte) string {
+	// Binary files (git packs, images): a NUL in the first 8 KiB. Tokens in
+	// them are not what this check is for, and scanning them is slow.
+	head := b
+	if len(head) > 8192 {
+		head = head[:8192]
+	}
+	if bytes.IndexByte(head, 0) >= 0 {
+		return ""
+	}
+	hit := false
+	for _, h := range secretHints {
+		if bytes.Contains(b, h) {
+			hit = true
+			break
+		}
+	}
+	if !hit {
+		return ""
+	}
 	for _, re := range secretContent {
 		if re.Match(b) {
 			return "content looks like a credential (" + re.String() + ")"
@@ -167,6 +215,16 @@ func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, erro
 		return nil
 	}
 	refuse := func(rel, why string) { p.Refused = append(p.Refused, Refusal{"~/" + rel, why}) }
+	addLink := func(name, target string) error {
+		if len(p.Entries) >= MaxEntries {
+			return fmt.Errorf("more than %d entries", MaxEntries)
+		}
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: name, Linkname: target, Mode: 0o777, ModTime: now}); err != nil {
+			return err
+		}
+		p.Entries = append(p.Entries, name)
+		return nil
+	}
 
 	if h.GitIdentity && gitName != "" && gitEmail != "" {
 		if err := add("home/.gitconfig", 0o644, GitConfig(gitName, gitEmail)); err != nil {
@@ -184,6 +242,14 @@ func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, erro
 		return "home/" + rel
 	}
 	addFile := func(rel string, fi fs.FileInfo) error {
+		if rel == ".claude/"+ClaudeCredentials && h.ClaudeCredentials && fi.Size() < 64<<10 {
+			b, err := os.ReadFile(filepath.Join(home, rel))
+			if err != nil {
+				refuse(rel, err.Error())
+				return nil
+			}
+			return add("claude/"+ClaudeCredentials, 0o600, b) // opted in: not content-scanned
+		}
 		if why := secretPath(rel); why != "" {
 			refuse(rel, why)
 			return nil
@@ -264,13 +330,37 @@ func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, erro
 			}
 			r, _ := filepath.Rel(home, pth)
 			r = filepath.ToSlash(r)
+			if c, ok := strings.CutPrefix(r, ".claude/"); ok && claudeRuntime[strings.SplitN(c, "/", 2)[0]] {
+				if !strings.Contains(c, "/") {
+					p.Skipped = append(p.Skipped, "~/"+r)
+				}
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			info, err := d.Info()
 			if err != nil {
 				return nil
 			}
 			switch {
 			case info.Mode()&fs.ModeSymlink != 0:
-				refuse(r, "symlink")
+				// Kept only if relative and staying inside the listed item
+				// (e.g. a plugin's node_modules/.bin): sent as a link.
+				t, err := os.Readlink(pth)
+				if err != nil || filepath.IsAbs(t) {
+					refuse(r, "symlink out of "+item)
+					return nil
+				}
+				dst := filepath.Clean(filepath.Join(filepath.Dir(pth), t))
+				if dst != top && !strings.HasPrefix(dst, top+"/") {
+					refuse(r, "symlink out of "+item)
+					return nil
+				}
+				if err := addLink(dest(r), t); err != nil {
+					walkErr = err
+					return filepath.SkipAll
+				}
 				return nil
 			case d.IsDir():
 				if why := secretPath(r); why != "" && pth != top {

@@ -89,6 +89,7 @@ func main() {
 	}
 	go trimLoop()
 	env := buildEnv(cfg)
+	linkClaudeHome(cfg, envGet(env, "HOME"))
 	if err := writeAgentsMD(cfg, envGet(env, "HOME")); err != nil {
 		logf("AGENTS.md: %v", err)
 	}

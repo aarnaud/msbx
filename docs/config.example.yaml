@@ -122,9 +122,12 @@ home:
   # ~/.aws, credential files, keys...) and files that look like they hold
   # a token are refused. ~/.claude/... goes to the guest's Claude Code
   # config dir; Claude settings.json is sanitized.
+  # Listing ~/.claude copies your Claude Code config (settings, CLAUDE.md,
+  # skills, plugins, agents, commands...) and skips its runtime state
+  # (projects/ sessions, history, caches): the guest keeps its own.
   files: []
+  #  - ~/.claude                    # or just parts of it:
   #  - ~/.claude/CLAUDE.md
-  #  - ~/.claude/settings.json
   #  - ~/.claude/skills
   #  - ~/.config/nvim
   # Environment variables passed to sessions (msbx, shell, exec, ssh) from
@@ -136,6 +139,10 @@ home:
   #  - GH_TOKEN
   # Keep "hooks" in the copied Claude settings.json (they run in the guest).
   claude_hooks: false
+  # Also send your Claude login (~/.claude/.credentials.json), installed only
+  # when the guest has none (it then refreshes its own token). The agent in
+  # the VM can read it. Prefer CLAUDE_CODE_OAUTH_TOKEN via env_passthrough.
+  claude_credentials: false
   # Claude Code state (sessions, history) on the workspace's cache disk, so
   # it survives msbx rm. false: in the guest home (lost on rm).
   claude_state: true

@@ -214,6 +214,7 @@ func homeInstall(args []string) error {
 		mode os.FileMode
 		data []byte
 		dir  bool
+		link string // symlink target (relative, inside the same tree)
 	}
 	var ents []entry
 	tr := tar.NewReader(bytes.NewReader(data))
@@ -240,7 +241,18 @@ func homeInstall(args []string) error {
 		default:
 			return fmt.Errorf("bad entry %q", h.Name)
 		}
+		root := cd
+		if strings.HasPrefix(name, "home/") {
+			root = home
+		}
 		switch h.Typeflag {
+		case tar.TypeSymlink:
+			t := h.Linkname
+			res := filepath.Clean(filepath.Join(filepath.Dir(dst), t))
+			if filepath.IsAbs(t) || (res != root && !strings.HasPrefix(res, root+"/")) {
+				return fmt.Errorf("bad link %q -> %q", h.Name, t)
+			}
+			ents = append(ents, entry{dst: dst, link: t})
 		case tar.TypeDir:
 			ents = append(ents, entry{dst: dst, dir: true})
 		case tar.TypeReg:
@@ -291,8 +303,26 @@ func homeInstall(args []string) error {
 			}
 			continue
 		}
+		if e.link != "" {
+			if err := os.MkdirAll(filepath.Dir(e.dst), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(e.dst)
+			if err := os.Symlink(e.link, e.dst); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := os.MkdirAll(filepath.Dir(e.dst), 0o755); err != nil {
 			return err
+		}
+		if e.dst == filepath.Join(cd, homeprofile.ClaudeCredentials) {
+			// The login: seeded once. The guest's Claude refreshes its own
+			// tokens; overwriting them at every start would undo that.
+			if _, err := os.Lstat(e.dst); err == nil {
+				continue
+			}
+			e.mode = 0o600
 		}
 		_ = os.Remove(e.dst) // whatever is there (a symlink included) is replaced, not followed
 		fh, err := os.OpenFile(e.dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY|unix.O_NOFOLLOW, e.mode)
@@ -395,4 +425,25 @@ func childMain() bool {
 	}
 	os.Exit(0)
 	return true
+}
+
+// linkClaudeHome: with Claude state on the cache disk, ~/.claude points
+// there too, so absolute paths copied from the host's ~/.claude (plugin
+// install paths, statusline scripts) resolve in the guest (same home path).
+func linkClaudeHome(cfg *proto.GuestConfig, home string) {
+	if home == "" || home == "/" {
+		return
+	}
+	cd := claudeDir(cfg, home)
+	link := filepath.Join(home, ".claude")
+	if cd == link {
+		return
+	}
+	if _, err := os.Lstat(link); err == nil {
+		return // the image's own ~/.claude (or a link from a previous boot): leave it
+	}
+	_ = mkdirOwned(home, int(cfg.UID), int(cfg.GID))
+	if err := os.Symlink(cd, link); err == nil {
+		_ = os.Lchown(link, int(cfg.UID), int(cfg.GID))
+	}
 }

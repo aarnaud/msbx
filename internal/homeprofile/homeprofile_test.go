@@ -110,3 +110,38 @@ func TestSymlinkedItemRefused(t *testing.T) {
 		t.Errorf("entries %v refused %v", p.Entries, p.Refused)
 	}
 }
+
+func TestInternalSymlinks(t *testing.T) {
+	home := t.TempDir()
+	write(t, home, ".claude/plugins/p/node_modules/x/bin.js", "x", 0o755)
+	write(t, home, ".claude/plugins/p/AGENTS.md.real", "a", 0o644)
+	os.MkdirAll(filepath.Join(home, ".claude/plugins/p/node_modules/.bin"), 0o755)
+	os.Symlink("../x/bin.js", filepath.Join(home, ".claude/plugins/p/node_modules/.bin/x"))
+	os.Symlink("../../../../etc/passwd", filepath.Join(home, ".claude/plugins/p/escape"))
+	os.Symlink("/etc/passwd", filepath.Join(home, ".claude/plugins/p/abs"))
+	write(t, home, ".claude/projects/-x/s.jsonl", "{}", 0o644)
+	p, err := Build(home, config.Home{Files: []string{"~/.claude"}}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(bytes.NewReader(p.Tar))
+	links := map[string]string{}
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		if h.Typeflag == tar.TypeSymlink {
+			links[h.Name] = h.Linkname
+		}
+		if strings.HasPrefix(h.Name, "claude/projects") {
+			t.Errorf("runtime state sent: %s", h.Name)
+		}
+	}
+	if links["claude/plugins/p/node_modules/.bin/x"] != "../x/bin.js" || len(links) != 1 {
+		t.Errorf("links %v", links)
+	}
+	if len(p.Skipped) != 1 || p.Skipped[0] != "~/.claude/projects" {
+		t.Errorf("skipped %v", p.Skipped)
+	}
+}

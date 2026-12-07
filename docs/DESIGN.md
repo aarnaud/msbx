@@ -1249,6 +1249,27 @@ which host files enter a VM.
   it can carry credential helpers, URL rewrites with tokens, hooks paths, fsmonitor
   commands and signing keys. Commits are signed outside the sandbox.
 
+### Copying all of `~/.claude`
+Listing `~/.claude` sends your Claude Code config:
+- settings, CLAUDE.md, skills, commands, agents, hooks (only with `claude_hooks`),
+  and plugins with their marketplace checkouts;
+- symlinks that stay inside the listed item (a plugin's `node_modules/.bin`), as links.
+
+It **skips** Claude Code's runtime state: `projects/` (sessions), `history.jsonl`,
+`file-history`, `sessions`, `shell-snapshots`, `debug`, `cache`, `telemetry`,
+`jobs`, `backups` and similar. That is hundreds of MiB, private, and the guest keeps its
+own. `home show` lists what was skipped.
+
+- **Caps:** 256 MiB in total, 32 MiB per file, 20,000 entries.
+- **Speed:** the secret scan checks literal hints before any regexp and skips binary files.
+  A real 65 MiB, 5,249-entry `~/.claude` builds in about 1 s.
+- **`~/.claude` in the guest** is a symlink to the Claude dir, so absolute paths copied
+  from the host (plugin install paths) resolve. The guest home has the same path.
+- **The login** (`~/.claude/.credentials.json`) is sent only with
+  `home.claude_credentials: true`. It is installed with mode 0600 and only if the guest has none:
+  the guest's Claude then refreshes its own token, and the next start does not overwrite it.
+  `.claude.json` (account and MCP config) is still refused.
+
 ### Secrets
 `env_passthrough` lists variable **names**:
 - msbx reads the values from the shell running `msbx` when a session opens (`msbx`,

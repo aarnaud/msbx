@@ -115,6 +115,12 @@ func cmdHome(ctx context.Context, args []string) error {
 	for _, s := range p.Sanitize {
 		fmt.Println("sanitized: " + s)
 	}
+	if len(p.Skipped) > 0 {
+		fmt.Printf("skipped:   %s (Claude Code runtime state: the guest keeps its own)\n", strings.Join(p.Skipped, " "))
+	}
+	if e.cfg.Home.ClaudeCredentials {
+		fmt.Println("login:     ~/.claude/.credentials.json is sent (home.claude_credentials) and installed only if the guest has none")
+	}
 	for _, r := range p.Refused {
 		fmt.Printf("refused:   %s (%s)\n", r.Path, r.Reason)
 	}

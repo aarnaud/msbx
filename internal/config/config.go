@@ -43,16 +43,20 @@ type HomeFile struct {
 	Files          []string `yaml:"files"`           // allow-list, ~/ paths; copied host -> guest at every start
 	EnvPassthrough []string `yaml:"env_passthrough"` // variable names; values read from the shell per session
 	ClaudeHooks    *bool    `yaml:"claude_hooks"`    // keep "hooks" in the copied Claude settings.json
-	ClaudeState    *bool    `yaml:"claude_state"`    // Claude Code state on the cache disk (default true)
+	// ClaudeCredentials: also send ~/.claude/.credentials.json (your login),
+	// installed only when the guest has none (default false).
+	ClaudeCredentials *bool `yaml:"claude_credentials"`
+	ClaudeState       *bool `yaml:"claude_state"` // Claude Code state on the cache disk (default true)
 }
 
 // Home is the effective home profile.
 type Home struct {
-	GitIdentity    bool
-	Files          []string
-	EnvPassthrough []string
-	ClaudeHooks    bool
-	ClaudeState    bool
+	GitIdentity       bool
+	Files             []string
+	EnvPassthrough    []string
+	ClaudeHooks       bool
+	ClaudeState       bool
+	ClaudeCredentials bool
 }
 
 type DiskFile struct {
@@ -286,6 +290,9 @@ func (c *Config) apply(f *File, src string) error {
 		}
 		if h.ClaudeHooks != nil {
 			c.Home.ClaudeHooks = *h.ClaudeHooks
+		}
+		if h.ClaudeCredentials != nil {
+			c.Home.ClaudeCredentials = *h.ClaudeCredentials
 		}
 		if h.ClaudeState != nil {
 			c.Home.ClaudeState, c.Sources["home.claude_state"] = *h.ClaudeState, src

@@ -32,7 +32,10 @@ echo "MY-PERSONAL-RULES" > "$H/.claude/CLAUDE.md"
 echo '{"model":"opus","env":{"SECRET_ENV":"1"},"apiKeyHelper":"/bin/key","hooks":{"Stop":[{"hooks":[{"type":"command","command":"touch /tmp/pwned"}]}]}}' > "$H/.claude/settings.json"
 echo "# demo skill" > "$H/.claude/skills/demo/SKILL.md"
 printf '#!/bin/sh\necho demo\n' > "$H/.claude/skills/demo/run.sh"; chmod +x "$H/.claude/skills/demo/run.sh"
-echo '{"claudeAiOauth":{"accessToken":"x"}}' > "$H/.claude/.credentials.json"
+echo '{"claudeAiOauth":{"accessToken":"HOST-LOGIN"}}' > "$H/.claude/.credentials.json"
+mkdir -p "$H/.claude/projects/-host" "$H/.claude/plugins/p/node_modules/x" "$H/.claude/plugins/p/node_modules/.bin"
+echo '{"host":"private"}' > "$H/.claude/projects/-host/host-session.jsonl"; echo HOSTHIST > "$H/.claude/history.jsonl"
+echo 'x' > "$H/.claude/plugins/p/node_modules/x/bin.js"; ln -s ../x/bin.js "$H/.claude/plugins/p/node_modules/.bin/x"
 echo "set number" > "$H/.config/nvim/init.lua"
 ln -s /etc/shadow "$H/.config/nvim/evil"
 echo "token=ghp_0123456789abcdef0123456789abcdef0123" > "$H/.config/leaky/conf"
@@ -83,6 +86,11 @@ check "agent credential files not copied (auth.json, oauth_creds.json)" bash -c 
 out=$(G "grep -rl '$MSBX_TEST_TOKEN' /var/cache/msbx \$HOME /etc /tmp /var/tmp 2>/dev/null | head -3; echo scanned")
 check "the passed token is on no guest disk ($(head -1 <<<"$out"))" test "$(head -1 <<<"$out")" = scanned
 
+out=$(G 'readlink ~/.claude; readlink $CLAUDE_CONFIG_DIR/plugins/p/node_modules/.bin/x; ls $CLAUDE_CONFIG_DIR/projects 2>&1; cat $CLAUDE_CONFIG_DIR/history.jsonl 2>&1; ls $CLAUDE_CONFIG_DIR/.credentials.json 2>&1')
+check "~/.claude links to the Claude dir; plugin-internal symlink kept" bash -c "grep -qx /var/cache/msbx/claude <<<\"\$1\" && grep -qx ../x/bin.js <<<\"\$1\"" _ "$out"
+check "host Claude runtime state not sent (projects, history)" bash -c "! grep -q 'host-session\|-host\|HOSTHIST' <<<\"\$1\"" _ "$out"
+check "login not sent without claude_credentials" grep -q 'No such file' <<<"$(tail -1 <<<"$out")"
+
 # --- 3. Sessions survive msbx rm -------------------------------------------------------------
 G 'mkdir -p $CLAUDE_CONFIG_DIR/projects/-ws && echo "{\"type\":\"user\",\"msg\":\"hello\"}" > $CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl && echo h1 >> $CLAUDE_CONFIG_DIR/history.jsonl' >/dev/null
 "$M" rm --image "$image" >/dev/null 2>&1
@@ -116,6 +124,16 @@ check "export skips symlinks and non-transcripts" bash -c "[ ! -e '$exp/projects
 check "cache-disk clean (all) keeps Claude sessions" bash -c "$(declare -f G); M='$M' image='$image'; G 'cat \$CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl' | grep -q hello"
 "$M" cache-disk clean --subdir claude --yes --image "$image" >/dev/null 2>&1
 check "cache-disk clean --subdir claude removes them" bash -c "$(declare -f G); M='$M' image='$image'; ! G 'cat \$CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl' | grep -q hello"
+
+# --- 7b. claude_credentials: the login is seeded once -----------------------------------------
+sed -i 's/^home:$/home:\n  claude_credentials: true/' "$H/.config/msbx/config.yaml"
+"$M" stop --image "$image" >/dev/null 2>&1
+out=$(G 'stat -c %a $CLAUDE_CONFIG_DIR/.credentials.json; cat $CLAUDE_CONFIG_DIR/.credentials.json')
+check "claude_credentials: login seeded (0600)" bash -c "grep -qx 600 <<<\"\$1\" && grep -q HOST-LOGIN <<<\"\$1\"" _ "$out"
+G 'echo "{\"claudeAiOauth\":{\"accessToken\":\"GUEST-REFRESHED\"}}" > $CLAUDE_CONFIG_DIR/.credentials.json' >/dev/null
+"$M" stop --image "$image" >/dev/null 2>&1
+out=$(G 'cat $CLAUDE_CONFIG_DIR/.credentials.json')
+check "...and not overwritten at the next start (the guest's refreshed token stays)" grep -q GUEST-REFRESHED <<<"$out"
 
 # --- 8. Nothing flowed back to the host; a repository cannot ask for host files --------------------
 after=$(snapshot)
