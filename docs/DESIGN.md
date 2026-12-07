@@ -1468,6 +1468,15 @@ Modelled on the agents-sandbox dev container (`agent/Dockerfile` there), adapted
   - **Left out:** tcpdump, nmap, traceroute and mtr (they need raw sockets), and the AWS CLI,
     argocd, sops and the other heavy CLIs. Add them in your own image, `FROM msbx-base`.
 - **Size:** about 2.2 GB. The read-only root disk is built once per image ID.
+- **Versions** (checked 2026-12-07; picked as the newest stable release at least 7 days
+  old, the same rule as the registry cooldown):
+  - Node 26.14.0, Go 1.27.4 (gopls v0.24.0, delve v1.27.2, yq v4.54.3), uv 0.13.13;
+  - Claude Code 2.1.332 and claude-agent-acp 0.113.0;
+  - TypeScript 7.0.2 and pyright 1.1.414, unpinned and taken through the registry's cooldown;
+  - rustup 1.29.3;
+  - `--with k8s` still pins kubectl v1.37.2 and helm v4.3.1, while v1.37.3 and v4.3.2 exist. Their
+    checksums are published only on `dl.k8s.io` and `get.helm.sh`, which this environment's
+    firewall blocks, so they could not be updated or built here.
 - **Found while testing `--with docker`:**
   - The guest init did not mount cgroup2, so dockerd failed with "Devices cgroup isn't mounted".
     Every guest now gets `/sys/fs/cgroup`: cgroup2, nsdelegate, nosuid/nodev/noexec.

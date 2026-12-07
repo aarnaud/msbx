@@ -81,7 +81,7 @@ RUN install -m 0755 -d /usr/share/keyrings \
 # Coding agent and editor support (npm checks package integrity). Updates
 # are the image's job, not the agent's: no auto-updater.
 ARG CLAUDE_CODE_VERSION=latest
-ARG CLAUDE_AGENT_ACP_VERSION=0.99.1
+ARG CLAUDE_AGENT_ACP_VERSION=0.113.0
 RUN if [ -n "${NPM_REGISTRY}" ]; then npm config set registry "${NPM_REGISTRY}" --global; fi \
  && npm install -g --no-fund --no-audit \
       @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
