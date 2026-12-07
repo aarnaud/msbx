@@ -78,9 +78,27 @@ func buildBase(ctx context.Context, args []string) error {
 		return err
 	}
 	defer rt.Close()
-	var buildArgs map[string]*string
-	if m := os.Getenv("MSBX_APT_MIRROR"); m != "" {
-		buildArgs = map[string]*string{"APT_MIRROR": &m}
+	fs := flag.NewFlagSet("build-base", flag.ExitOnError)
+	with := fs.String("with", "", "extra tool groups: rust,docker,k8s,cloud,codex,gemini (comma-separated)")
+	_ = fs.Parse(args)
+	buildArgs := map[string]*string{}
+	set := func(k, v string) { v2 := v; buildArgs[k] = &v2 }
+	// Mirrors for restricted build networks (see runner/Dockerfile).
+	for env, arg := range map[string]string{"MSBX_APT_MIRROR": "APT_MIRROR", "MSBX_NPM_REGISTRY": "NPM_REGISTRY", "MSBX_GOPROXY": "GOPROXY"} {
+		if v := os.Getenv(env); v != "" {
+			set(arg, v)
+		}
+	}
+	groups := map[string]string{"rust": "WITH_RUST", "docker": "WITH_DOCKER", "k8s": "WITH_K8S", "cloud": "WITH_CLOUD", "codex": "WITH_CODEX", "gemini": "WITH_GEMINI"}
+	for _, g := range strings.Split(*with, ",") {
+		if g = strings.TrimSpace(g); g == "" {
+			continue
+		}
+		arg, ok := groups[g]
+		if !ok {
+			return fmt.Errorf("--with %s: unknown group (rust, docker, k8s, cloud, codex, gemini)", g)
+		}
+		set(arg, "1")
 	}
 	return rt.BuildImage(ctx, baseimage.Context(), baseimage.Tag, buildArgs, os.Stderr)
 }

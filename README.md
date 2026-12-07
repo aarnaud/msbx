@@ -45,6 +45,16 @@ and what it does. Put your own settings in `~/.config/msbx/config.yaml`, and per
 ones in `<workspace>/.msbx.yaml`. `msbx config show` prints the effective values and
 where each comes from.
 
+## The default image
+
+`msbx-base` is built locally on first use, or with `msbx build-base`. It is a coding
+environment modelled on the agents-sandbox container:
+- Python with uv, Node LTS, Go, gh, the usual build and debug tools, and sshd;
+- Claude Code with Zed's ACP adapter, and LSPs;
+- more with `msbx build-base --with rust,docker,k8s,cloud,codex,gemini`.
+
+Use your own image with `image:` in `.msbx.yaml`, for example `FROM msbx-base`.
+
 ## Everyday use
 
 ```sh

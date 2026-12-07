@@ -88,6 +88,14 @@ func main() {
 		fatal(host, "%v", err)
 	}
 	go trimLoop()
+	// cgroup v2 at the usual place: container engines (dockerd, podman) and
+	// resource-aware tools expect it.
+	if err := os.MkdirAll("/sys/fs/cgroup", 0o755); err == nil {
+		if err := unix.Mount("cgroup2", "/sys/fs/cgroup", "cgroup2", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "nsdelegate"); err != nil && err != unix.EBUSY {
+			logf("cgroup2: %v", err)
+		}
+	}
+	setupUser(cfg) // passwd entry, sudo, docker group + dockerd
 	env := buildEnv(cfg)
 	linkClaudeHome(cfg, envGet(env, "HOME"))
 	if err := writeAgentsMD(cfg, envGet(env, "HOME")); err != nil {

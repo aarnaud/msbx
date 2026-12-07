@@ -69,7 +69,9 @@ Disks (phase i):
 Images and building:
   run <image> [-- cmd...]   run a command in a disposable VM built from <image>
   rootfs <image>            build (or find) the cached root disk for <image>
-  build-base                build the default guest image (msbx-base)
+  build-base [--with rust,docker,k8s,cloud,codex,gemini]
+                            build the default guest image (msbx-base): dev tools, Python+uv,
+                            Node, Go, gh, Claude Code, LSPs, sshd; plus the groups asked for
   build-kernel              build the guest kernel (scripts/build-kernel.sh)
   build-runner              build the msbx-runner image (make runner)
   host-setup [IMAGE] [USER] runtime: host: install the runner filesystem and the sudoers rule (admin, once)

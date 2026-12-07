@@ -229,6 +229,12 @@ func writeAgentsMD(cfg *proto.GuestConfig, home string) error {
 	if err := os.WriteFile(main, []byte(cfg.AgentsMD), 0o644); err != nil {
 		return err
 	}
+	// Claude Code's managed instructions: loaded in every session, even
+	// when a project has its own CLAUDE.md (~/.claude/CLAUDE.md is not).
+	if err := os.MkdirAll("/etc/claude-code", 0o755); err == nil {
+		_ = os.Remove("/etc/claude-code/CLAUDE.md")
+		_ = os.Symlink(main, "/etc/claude-code/CLAUDE.md")
+	}
 	if home == "" || home == "/" {
 		return nil
 	}

@@ -351,3 +351,108 @@ func hasUser(name string) bool {
 	}
 	return false
 }
+
+// setupUser: the guest user exists in /etc/passwd (whatever the image), has
+// passwordless sudo when the image has sudo (the VM is the sandbox: root in
+// it reaches nothing more than the user does), and is in the docker group
+// when dockerd runs. Edits land in the overlay upper layer.
+func setupUser(cfg *proto.GuestConfig) {
+	name, _, err := ensureLoginUser(cfg)
+	if err != nil {
+		logf("user: %v", err)
+		return
+	}
+	if findBin("/usr/bin/sudo") != "" {
+		if err := os.MkdirAll("/etc/sudoers.d", 0o750); err == nil {
+			_ = os.WriteFile("/etc/sudoers.d/msbx-user", []byte(name+" ALL=(ALL) NOPASSWD:ALL\n"), 0o440)
+		}
+	}
+	if dockerReady() {
+		addToGroup("docker", name)
+		go superviseDaemon("dockerd", findBin("/usr/bin/dockerd"), "--data-root", DockerMount, "--host", "unix:///var/run/docker.sock")
+	}
+}
+
+// dockerReady: the image has dockerd and the docker disk is mounted.
+func dockerReady() bool {
+	if findBin("/usr/bin/dockerd") == "" {
+		return false
+	}
+	var st, parent syscall.Stat_t
+	if syscall.Stat(DockerMount, &st) != nil || syscall.Stat(filepath.Dir(DockerMount), &parent) != nil {
+		return false
+	}
+	return st.Dev != parent.Dev // a mount point
+}
+
+// addToGroup adds user to group (created if missing).
+func addToGroup(group, user string) {
+	b, err := os.ReadFile("/etc/group")
+	if err != nil {
+		return
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	found := false
+	used := map[string]bool{}
+	for i, l := range lines {
+		f := strings.Split(l, ":")
+		if len(f) < 4 {
+			continue
+		}
+		used[f[2]] = true
+		if f[0] != group {
+			continue
+		}
+		found = true
+		for _, m := range strings.Split(f[3], ",") {
+			if m == user {
+				return
+			}
+		}
+		if f[3] == "" {
+			f[3] = user
+		} else {
+			f[3] += "," + user
+		}
+		lines[i] = strings.Join(f, ":")
+	}
+	if !found {
+		gid := 998
+		for used[strconv.Itoa(gid)] {
+			gid--
+		}
+		lines = append(lines, fmt.Sprintf("%s:x:%d:%s", group, gid, user))
+	}
+	_ = os.WriteFile("/etc/group", []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+}
+
+// superviseDaemon runs a root daemon (dockerd), restarting it with backoff.
+func superviseDaemon(name, path string, args ...string) {
+	console, err := os.OpenFile("/dev/console", os.O_WRONLY, 0)
+	if err != nil {
+		console = os.Stdout
+	}
+	devnull, _ := os.Open("/dev/null")
+	backoff := time.Second
+	for {
+		_, waitCh, err := reap.spawn(path, append([]string{path}, args...), &syscall.ProcAttr{
+			Dir: "/", Env: []string{"PATH=" + defaultPath},
+			Files: []uintptr{devnull.Fd(), console.Fd(), console.Fd()},
+			Sys:   &syscall.SysProcAttr{Setsid: true},
+		})
+		if err != nil {
+			logf("%s: %v", name, err)
+			return
+		}
+		t0 := time.Now()
+		code := exitCode(<-waitCh)
+		logf("%s exited (%d), restarting", name, code)
+		if time.Since(t0) > time.Minute {
+			backoff = time.Second
+		}
+		time.Sleep(backoff)
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
+	}
+}

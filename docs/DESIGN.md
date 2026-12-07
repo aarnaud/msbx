@@ -1426,3 +1426,59 @@ Tested (`test/policy.sh` §13 and `test/home.sh`):
   `platform.claude.com`, `cloudcode-pa.googleapis.com` and `oauth2.googleapis.com`. The OpenAI hosts
   are blocked by this environment's outer firewall and were skipped;
 - the instruction files and the credential-file refusals.
+
+## 22. msbx-base, the default guest image
+
+Modelled on the agents-sandbox dev container (`agent/Dockerfile` there), adapted to a VM guest.
+
+- **Default contents:**
+  - build and debug tools: build-essential, gdb, strace, lsof, htop;
+  - git with git-lfs, jq, ripgrep, editors, and DNS and netcat tools;
+  - Python 3 with pip, venv and **uv**;
+  - **Node 26 LTS**, **Go 1.27** with gopls, delve and yq;
+  - **gh**;
+  - **Claude Code** with Zed's ACP adapter;
+  - TypeScript, pyright, the TypeScript language server, yarn;
+  - **openssh-server** (§20), **sudo**, and the Postgres, MySQL and Redis clients.
+- **Opt-in groups:** `msbx build-base --with rust,docker,k8s,cloud,codex,gemini`.
+  - **rust:** rustup-init 1.29.3, sha256-pinned, plus stable and rust-analyzer.
+  - **docker:** the engine, CLI, compose and buildx. With `docker: true`, msbx starts dockerd on the docker disk.
+  - **k8s:** kubectl, helm and kustomize, with the versions and checksums agents-sandbox uses.
+  - **cloud:** gcloud and az.
+  - **codex** and **gemini:** those agents' CLIs.
+- **Pinning:**
+  - Node, Go and uv are copied out of official images pinned by digest: `node:26-trixie-slim`,
+    `golang:1.27-trixie` and `ghcr.io/astral-sh/uv`. The digests live in `versions.env`
+    and are checked against the Dockerfile by `go test ./internal/baseimage`.
+  - Downloads in the opt-in groups are sha256-checked.
+  - apt repositories (gh, docker, gcloud, az) are signed.
+  - npm and Go installs are integrity-checked (lockfile hashes, sum.golang.org).
+  - This also avoids build-time access to nodejs.org, deb.nodesource.com and sh.rustup.rs.
+- **What is different from agents-sandbox, on purpose:**
+  - **No baked user.** At boot, msbx creates the guest user from the host user's name and uid/gid,
+    gives it passwordless sudo when sudo is present (root in the VM reaches nothing the user
+    cannot; the boundary is the VM), and adds it to `docker` when dockerd runs.
+  - **No registry or proxy settings baked in.** msbx writes them at boot for its registry front.
+  - **No sshd host keys baked in.** They are removed in the image and generated per workspace (§20).
+  - **The sandbox instructions** are written by msbx: `/etc/msbx/AGENTS.md`, linked as Claude
+    Code's managed `/etc/claude-code/CLAUDE.md`, which loads in every session even next to a
+    project's own CLAUDE.md, and as `~/AGENTS.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`.
+  - **No auto-update:** `DISABLE_AUTOUPDATER=1`, because updates are the image's job. Also
+    `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, since telemetry is blocked anyway.
+  - **Left out:** tcpdump, nmap, traceroute and mtr (they need raw sockets), and the AWS CLI,
+    argocd, sops and the other heavy CLIs. Add them in your own image, `FROM msbx-base`.
+- **Size:** about 2.2 GB. The read-only root disk is built once per image ID.
+- **Found while testing `--with docker`:**
+  - The guest init did not mount cgroup2, so dockerd failed with "Devices cgroup isn't mounted".
+    Every guest now gets `/sys/fs/cgroup`: cgroup2, nsdelegate, nosuid/nodev/noexec.
+  - Docker Hub also serves layers from `production.cloudfront.docker.com`. It is now in `balanced`,
+    next to the Cloudflare host.
+- **Building behind a mirror:** `MSBX_APT_MIRROR`, `MSBX_NPM_REGISTRY` and
+  `MSBX_GOPROXY` are passed as build arguments. Integrity does not depend on the mirror.
+
+`test/base.sh` checks:
+- the tools are on PATH; node, go, uv and claude run;
+- the guest user has the host name and uid, with sudo;
+- Claude's managed instructions and the no-auto-update settings;
+- no host keys in the image; `msbx ssh`; npm through the registry front;
+- with `--with docker`, `docker run hello-world` as the user.
