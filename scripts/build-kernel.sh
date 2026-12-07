@@ -58,6 +58,7 @@ fetch
 echo "$KERNEL_SHA256  $cache/$tarball" | sha256sum -c -
 
 docker build -q -f "$root/kernel/Dockerfile.builder" --build-arg DEBIAN_IMAGE="$DEBIAN_IMAGE" \
+  --build-arg APT_MIRROR="${MSBX_APT_MIRROR:-}" \
   -t "msbx-kernel-builder:${KERNEL_VERSION}" "$root/kernel" >/dev/null
 
 epoch=1767225600 # 2026-01-01T00:00:00Z, fixed for reproducibility

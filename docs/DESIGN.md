@@ -1,6 +1,6 @@
 # msbx design
 
-Status: phases (a)–(b) — runner image, kernel, boot, image → rootfs → overlay. Sections
+Status: phases (a)–(c) — runner image, kernel, boot, image → rootfs → overlay, virtiofs workspace. Sections
 marked **(verified)** were checked against the pinned upstream release (help
 output and docs copied in `docs/verified/`) or by experiment; **(pending KVM)**
 means it needs a KVM-enabled host and has not been measured yet.
@@ -309,3 +309,75 @@ replaces it with pty sessions. The exit code becomes `msbx run`'s exit code
 upper created 20, init 140, root assembled 157, **workload started 159**,
 workload exited 179, VMM exited 325. Total with container ~2.5 s, again
 dominated by the one-shot container lifecycle.
+
+## 8. Workspace over virtiofs (phase c)
+
+### Wiring (verified)
+- The runner binds the vhost-user socket itself in `/run/msbx-vfs`, a
+  container-private tmpfs (root:vmm, mode 2750). The socket is 0660, group vmm.
+  The runner passes the **listening fd** to virtiofsd (`--fd 3`). virtiofsd
+  therefore needs no access to any directory except the share, and only the VMM
+  can connect. Neither the host CLI nor anything in the shared run dir can
+  reach the socket.
+- virtiofsd: `--sandbox none --seccomp kill --cache auto
+  --inode-file-handles=never --log-level warn` (+ `--readonly` in clone
+  mode). It runs as the host-mapped uid/gid with no supplementary groups and
+  no capabilities. `--inode-file-handles` only accepts the `=value` form: with
+  a space it exits at parse time and CH then retries the dead socket until the
+  boot timeout. The runner now watches virtiofsd and fails the boot at once
+  with virtiofsd's own error message.
+- Guest: tag `workspace` is mounted at the **host-identical absolute path**
+  with `nodev,nosuid` (`ro` in clone mode). Missing parent directories are
+  created on the overlay and owned by the guest user (typically their home).
+  The workload's cwd is the host cwd when it lies inside the workspace.
+- Workspace resolution (`internal/workspace`): `--workspace`, else the git
+  toplevel, else the cwd, symlinks resolved. Refused: `/`, `$HOME` and any
+  ancestor of `$HOME`. The runner container bind-mounts only the workspace
+  (same path), never `$HOME`.
+
+### uid/gid mapping (verified on rootful Docker)
+Guest user = host uid/gid. virtiofsd runs as the host-mapped ids (§2). When
+the guest ids differ from virtiofsd's (rootless Docker: virtiofsd is container
+uid 0, which is the host user), the runner adds
+`--translate-uid map:<guest>:<host-mapped>:1` and the same for gids, so
+ownership looks right on both sides. Exercised here by running the guest as
+1234: the guest sees host files as 1234:1234, and its files land on the host
+as 1000:1000.
+
+`test/workspace.sh` (14 checks, all pass on rootful Docker):
+- the cwd and the mount path are host-identical, `nodev,nosuid`;
+- files and directories the guest creates appear on the host immediately,
+  owned by the host user, even when created by guest root;
+- `chown` to another uid is refused;
+- host files are readable, with the guest user's ownership;
+- an entry of the host `$HOME` is not visible in the guest;
+- `--workspace $HOME` and `--workspace /` are refused;
+- a 64 MiB file reads back intact.
+
+Still to run on rootless Docker and rootless Podman (same script).
+
+### Throughput baseline (2 vCPU, 2 GiB, this host)
+| | virtiofs workspace | overlay (virtio-blk, ext4) |
+|---|---|---|
+| sequential write 512 MiB + fsync | 522 MiB/s | 1084 MiB/s |
+| create 2000 empty files | 224 ms | 17 ms |
+
+Metadata-heavy work is ~13× slower on the workspace: that is why build
+output and package caches go to the cache disk (phase i), never the
+workspace. Read numbers were page-cache hits; a proper cold-cache comparison
+(container vs host mode) is phase (k).
+
+### Finding: WRITE_ZEROES fails on CH v55 (AIO backend)
+With the upper disk formatted `lazy_itable_init=1`, the guest kernel's
+background inode-table init issued `WRITE_ZEROES` and got an I/O error
+(`dev vdc ... op 0x9:(WRITE_ZEROES)`). The same `fallocate(ZERO_RANGE)` and
+`PUNCH_HOLE` succeed in the runner under Docker's seccomp as the VMM uid, and
+CH's seccomp filter allows `fallocate`, so the failure is inside CH's request
+path (AIO backend, used because Docker's seccomp blocks io_uring). Not root-caused yet.
+**Mitigation (done):** empty disks are formatted with
+`lazy_itable_init=0,lazy_journal_init=1,discard`, which zeroes the inode tables at mkfs time
+by hole punching: 0.36 s for 50 GiB, 6.7 MB allocated, all 400 groups
+`ITABLE_ZEROED`. No more errors in the guest. Phase (i) must root-cause it on
+an unmounted test disk before relying on discard and fstrim. Fallback options: the
+io_uring backend (needs a seccomp profile allowing io_uring) or disabling
+write-zeroes for the guest.

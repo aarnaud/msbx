@@ -69,9 +69,12 @@ func mkfs(args []string) (rep mkfsReport) {
 		if *sizeMiB == 0 {
 			return fail(errors.New("--size-mib is required without --tar"))
 		}
-		// Lazy init keeps formatting a sparse multi-GiB disk under a second;
-		// the guest kernel finishes it in the background.
-		mke2fs = append(mke2fs, "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard,root_owner=0:0")
+		// Inode tables zeroed now, by discard (hole punching on the sparse
+		// file: ~0.4 s for 50 GiB, nothing allocated), so the guest kernel has
+		// no lazy itable init to do. That background init issues
+		// WRITE_ZEROES, which CH v55's AIO backend fails with an I/O error
+		// (DESIGN.md §8). The journal stays lazy: the kernel never zero-fills it.
+		mke2fs = append(mke2fs, "-E", "lazy_itable_init=0,lazy_journal_init=1,discard,root_owner=0:0")
 	}
 	rep.SizeMiB = *sizeMiB
 

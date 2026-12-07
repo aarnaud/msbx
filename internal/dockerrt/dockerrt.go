@@ -112,6 +112,9 @@ func RunnerHostConfig(s RunnerSpec) (*container.HostConfig, error) {
 			// VMM API socket dir: created by the runner as root, reachable by
 			// the dropped runner (group 10004) only. See cmd/msbx-runner.
 			"/run/msbx-vmm": "rw,nosuid,nodev,noexec,size=1m,uid=0,gid=10004,mode=2750",
+			// vhost-user socket dir: created by the runner as root, reachable
+			// by the VMM (group 10001) only; virtiofsd gets the fd.
+			"/run/msbx-vfs": "rw,nosuid,nodev,noexec,size=1m,uid=0,gid=10001,mode=2750",
 		},
 		GroupAdd: append([]string{strconv.Itoa(int(kvmGID))}, s.GroupAdd...),
 		Mounts: append([]mount.Mount{{

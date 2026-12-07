@@ -67,4 +67,12 @@ type GuestConfig struct {
 
 	// PowerOffOnExit: power the VM off when the workload exits (msbx run).
 	PowerOffOnExit bool `json:"poweroff_on_exit"`
+
+	// Workspace: absolute path, identical to the host path, where the virtiofs
+	// share with tag WorkspaceTag is mounted (nodev,nosuid). Empty: none.
+	Workspace         string `json:"workspace,omitempty"`
+	WorkspaceReadOnly bool   `json:"workspace_ro,omitempty"`
 }
+
+// WorkspaceTag is the virtiofs tag of the workspace share.
+const WorkspaceTag = "workspace"

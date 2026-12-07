@@ -2,14 +2,20 @@ include versions.env
 export
 
 # Optional mirrors for restricted build networks (see runner/Dockerfile).
+# Set them once in a git-ignored local.mk, e.g.:
+#   MSBX_APT_MIRROR = http://proxy:8080/debian
+-include local.mk
 MSBX_CARGO_REGISTRY ?=
 MSBX_GOPROXY ?=
+MSBX_APT_MIRROR ?=
 RUNNER_IMAGE ?= msbx-runner:dev
 
 GO ?= go
 GOFLAGS_STATIC = CGO_ENABLED=0 $(GO) build -trimpath -ldflags='-s -w'
 
-.PHONY: all build test vet kernel kernel-pin runner boot-test clean
+.PHONY: all build test vet kernel kernel-pin runner virtiofsd-src boot-test clean
+
+VIRTIOFSD_SRC = build/cache/virtiofsd-$(VIRTIOFSD_VERSION).tar.gz
 
 all: build
 
@@ -32,7 +38,15 @@ kernel: build/vmlinux
 build/vmlinux: kernel/msbx.config kernel/Dockerfile.builder versions.env
 	scripts/build-kernel.sh
 
-runner: build/vmlinux
+virtiofsd-src: $(VIRTIOFSD_SRC)
+$(VIRTIOFSD_SRC):
+	mkdir -p build/cache
+	curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors -o $@.part \
+	  https://gitlab.com/virtio-fs/virtiofsd/-/archive/$(VIRTIOFSD_VERSION)/virtiofsd-$(VIRTIOFSD_VERSION).tar.gz
+	echo "$(VIRTIOFSD_SRC_SHA256)  $@.part" | sha256sum -c -
+	mv $@.part $@
+
+runner: build/vmlinux $(VIRTIOFSD_SRC)
 	docker build -f runner/Dockerfile -t $(RUNNER_IMAGE) \
 	  --build-arg DEBIAN_IMAGE=$(DEBIAN_IMAGE) \
 	  --build-arg RUST_IMAGE=$(RUST_IMAGE) \
@@ -46,6 +60,7 @@ runner: build/vmlinux
 	  --build-arg PKGS_PROXY_SHA256=$(PKGS_PROXY_SHA256) \
 	  --build-arg CARGO_REGISTRY=$(MSBX_CARGO_REGISTRY) \
 	  --build-arg GOPROXY=$(MSBX_GOPROXY) \
+	  --build-arg APT_MIRROR=$(MSBX_APT_MIRROR) \
 	  .
 
 boot-test: build

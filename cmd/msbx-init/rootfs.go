@@ -122,3 +122,52 @@ func assembleRoot() error {
 	}
 	return unix.Chdir("/")
 }
+
+// mountWorkspace mounts the virtiofs workspace at the host-identical path.
+// Directories created to reach it belong to the guest user (e.g. their home).
+func mountWorkspace(cfg *proto.GuestConfig) error {
+	ws := cfg.Workspace
+	if ws == "" {
+		return nil
+	}
+	if !filepath.IsAbs(ws) || filepath.Clean(ws) != ws || ws == "/" {
+		return fmt.Errorf("invalid workspace path %q", ws)
+	}
+	if err := mkdirOwned(ws, int(cfg.UID), int(cfg.GID)); err != nil {
+		return err
+	}
+	flags := uintptr(unix.MS_NODEV | unix.MS_NOSUID)
+	if cfg.WorkspaceReadOnly {
+		flags |= unix.MS_RDONLY
+	}
+	if err := unix.Mount(proto.WorkspaceTag, ws, "virtiofs", flags, ""); err != nil {
+		return fmt.Errorf("mount workspace on %s: %w", ws, err)
+	}
+	return nil
+}
+
+// mkdirOwned creates the missing components of path, chowning each one it
+// creates (existing directories are left alone).
+func mkdirOwned(path string, uid, gid int) error {
+	cur := "/"
+	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
+		cur = filepath.Join(cur, part)
+		st, err := os.Stat(cur) // follow image symlinks (e.g. /home -> /var/home)
+		if err == nil {
+			if !st.IsDir() {
+				return fmt.Errorf("%s exists and is not a directory", cur)
+			}
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.Mkdir(cur, 0o755); err != nil {
+			return err
+		}
+		if err := os.Lchown(cur, uid, gid); err != nil {
+			return err
+		}
+	}
+	return nil
+}

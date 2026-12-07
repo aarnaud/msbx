@@ -7,11 +7,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -37,6 +40,10 @@ type bootOptions struct {
 	hostUID     int
 	hostGID     int
 	upperMiB    int64
+	workspace   string
+	wsReadOnly  bool
+	guestUID    int
+	guestGID    int
 	consoleLog  string
 }
 
@@ -71,6 +78,10 @@ func boot(args []string) (rep bootReport) {
 	fs.IntVar(&o.hostUID, "host-uid", -1, "container uid mapped to the host user (owns created disk files)")
 	fs.IntVar(&o.hostGID, "host-gid", -1, "container gid mapped to the host user's group; given to the VMM to open the disk files")
 	fs.Int64Var(&o.upperMiB, "upper-size-mib", 50<<10, "size of the upper disk when it has to be created")
+	fs.StringVar(&o.workspace, "workspace", "", "workspace dir to share over virtiofs (same path in the container and the guest)")
+	fs.BoolVar(&o.wsReadOnly, "workspace-ro", false, "share the workspace read-only")
+	fs.IntVar(&o.guestUID, "guest-uid", -1, "uid of the guest user (for virtiofsd uid translation)")
+	fs.IntVar(&o.guestGID, "guest-gid", -1, "gid of the guest user (for virtiofsd gid translation)")
 	fs.StringVar(&o.consoleLog, "console-log", "", "guest console log (default <run-dir>/console.log)")
 	_ = fs.Parse(args)
 
@@ -135,6 +146,19 @@ func boot(args []string) (rep bootReport) {
 	events := make(chan proto.BootEvent, 16)
 	go serveBoot(bootLn, gcfgLine, events)
 
+	// Workspace: virtiofsd as the host-mapped uid, on a socket bound here.
+	var vfsSock string
+	var vfs *child
+	if o.workspace != "" {
+		vfsSock = filepath.Join(vfsDir, "workspace.sock")
+		var err error
+		if vfs, err = startVirtiofsd(o, vfsSock); err != nil {
+			return fail(fmt.Errorf("virtiofsd: %w", err))
+		}
+		defer vfs.stop()
+		mark("virtiofsd_spawned")
+	}
+
 	// VMM API socket: bound here, handed to the VMM as fd 3. The file inherits
 	// group sup from the setgid dir; 0660 lets the dropped runner connect.
 	apiLn, err := net.ListenUnix("unix", &net.UnixAddr{Name: apiSock, Net: "unix"})
@@ -162,7 +186,7 @@ func boot(args []string) (rep bootReport) {
 	ch := exec.Command(filepath.Join(binDir, "cloud-hypervisor"),
 		"--api-socket", "fd=3",
 		"--seccomp", "true",
-		"-v",
+		chVerbosity(),
 	)
 	ch.Stdout, ch.Stderr = os.Stderr, os.Stderr
 	ch.ExtraFiles = []*os.File{apiFile} // fd 3
@@ -199,12 +223,31 @@ func boot(args []string) (rep bootReport) {
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	bootCtx, cancel := context.WithTimeout(sigCtx, o.timeout)
+	timeoutCtx, cancel := context.WithTimeout(sigCtx, o.timeout)
 	defer cancel()
+	// A dead virtiofsd makes CH retry its socket until the timeout: fail fast
+	// with virtiofsd's own error instead.
+	bootCtx, cancelBoot := context.WithCancelCause(timeoutCtx)
+	defer cancelBoot(nil)
+	if vfs != nil {
+		go func() {
+			select {
+			case <-vfs.done:
+				cancelBoot(fmt.Errorf("virtiofsd exited: %s", vfs.log.String()))
+			case <-bootCtx.Done():
+			}
+		}()
+	}
+	ctxErr := func(err error) error {
+		if c := context.Cause(bootCtx); c != nil && !errors.Is(c, context.Canceled) && !errors.Is(c, context.DeadlineExceeded) {
+			return c
+		}
+		return err
+	}
 
 	api := chapi.New(apiSock)
 	if err := api.WaitReady(bootCtx); err != nil {
-		return fail(fmt.Errorf("%w (%s)", err, sockDiag(apiSock)))
+		return fail(ctxErr(fmt.Errorf("%w (%s)", err, sockDiag(apiSock))))
 	}
 	mark("api_ready")
 
@@ -221,21 +264,26 @@ func boot(args []string) (rep bootReport) {
 			chapi.DiskConfig{Path: o.upperDisk, ImageType: "Raw", ID: "upper", Serial: proto.SerialUpper, Sparse: chapi.Bool(true)},
 		)
 	}
+	var fsCfg []chapi.FsConfig
+	if vfsSock != "" {
+		fsCfg = []chapi.FsConfig{{Tag: proto.WorkspaceTag, Socket: vfsSock, NumQueues: 1, QueueSize: 1024, ID: "workspace"}}
+	}
 	cfg := &chapi.VmConfig{
 		Cpus:    &chapi.CpusConfig{BootVcpus: o.cpus, MaxVcpus: o.cpus},
 		Memory:  &chapi.MemoryConfig{Size: o.memMiB << 20, Shared: true},
 		Payload: chapi.PayloadConfig{Kernel: o.kernel, Cmdline: cmdline},
 		Disks:   disks,
+		Fs:      fsCfg,
 		Vsock:   &chapi.VsockConfig{Cid: proto.GuestCID, Socket: vsockSock},
 		Serial:  &chapi.ConsoleConfig{Mode: "Off"},
 		Console: &chapi.ConsoleConfig{Mode: "File", File: o.consoleLog},
 	}
 	if err := api.Create(bootCtx, cfg); err != nil {
-		return fail(err)
+		return fail(ctxErr(err))
 	}
 	mark("vm_created")
 	if err := api.Boot(bootCtx); err != nil {
-		return fail(err)
+		return fail(ctxErr(err))
 	}
 	mark("vm_boot_returned")
 
@@ -251,7 +299,7 @@ func boot(args []string) (rep bootReport) {
 	case err := <-chDone:
 		return fail(fmt.Errorf("cloud-hypervisor exited before the init reported: %v (console: %s)", err, tail(o.consoleLog)))
 	case <-bootCtx.Done():
-		return fail(fmt.Errorf("no boot report from the init: %v (console: %s)", bootCtx.Err(), tail(o.consoleLog)))
+		return fail(ctxErr(fmt.Errorf("no boot report from the init: %v (console: %s)", bootCtx.Err(), tail(o.consoleLog))))
 	}
 
 	vmmExited := false
@@ -356,4 +404,136 @@ func createDisk(path string, sizeMiB int64, label string, uid, gid int) error {
 		return fmt.Errorf("%v: %s", err, b)
 	}
 	return nil
+}
+
+// vfsDir: container-private tmpfs (root:vmm 2750) holding the vhost-user
+// socket. The runner binds it and passes the fd to virtiofsd (--fd), so
+// virtiofsd needs no directory access at all; only the VMM can connect.
+const vfsDir = "/run/msbx-vfs"
+
+// startVirtiofsd runs virtiofsd as the container uid that maps to the host
+// user (files the guest creates are owned by the host user), with no
+// capabilities and its own seccomp filter. --sandbox none: the namespace
+// sandbox cannot work under Docker's default seccomp profile (DESIGN.md §2);
+// the runner container is the sandbox.
+func startVirtiofsd(o bootOptions, sock string) (*child, error) {
+	if o.hostUID < 0 || o.hostGID < 0 {
+		return nil, errors.New("--host-uid and --host-gid are required with --workspace")
+	}
+	st, err := os.Stat(o.workspace)
+	if err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("workspace %s is not a directory in the runner (mounted?): %v", o.workspace, err)
+	}
+	_ = os.Remove(sock)
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	ln.SetUnlinkOnClose(false)
+	if err := os.Chmod(sock, 0o660); err != nil { // group vmm via the setgid dir
+		ln.Close()
+		return nil, err
+	}
+	f, err := ln.File()
+	ln.Close() // the dup in f stays open and listening
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	args := []string{
+		"--fd", "3",
+		"--shared-dir", o.workspace,
+		"--sandbox", "none",
+		"--seccomp", "kill",
+		"--cache", "auto",
+		"--inode-file-handles=never", // this option requires "="
+		"--log-level", vfsLogLevel(),
+	}
+	if o.wsReadOnly {
+		args = append(args, "--readonly")
+	}
+	// Guest user <-> host-mapped ids. Identity on rootful Docker / Podman
+	// keep-id; on rootless Docker the host user is container uid 0.
+	if o.guestUID >= 0 && o.guestUID != o.hostUID {
+		args = append(args, "--translate-uid", fmt.Sprintf("map:%d:%d:1", o.guestUID, o.hostUID))
+	}
+	if o.guestGID >= 0 && o.guestGID != o.hostGID {
+		args = append(args, "--translate-gid", fmt.Sprintf("map:%d:%d:1", o.guestGID, o.hostGID))
+	}
+	cmd := exec.Command(filepath.Join(binDir, "virtiofsd"), args...)
+	c := &child{cmd: cmd, done: make(chan struct{})}
+	out := io.MultiWriter(os.Stderr, &c.log)
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.ExtraFiles = []*os.File{f} // fd 3
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Credential: &syscall.Credential{Uid: uint32(o.hostUID), Gid: uint32(o.hostGID), Groups: []uint32{}},
+		Setpgid:    true,
+		Pdeathsig:  syscall.SIGKILL,
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	go func() { _ = cmd.Wait(); close(c.done) }()
+	return c, nil
+}
+
+// child is a supervised helper process with the tail of its output.
+type child struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	log  tailBuffer
+}
+
+func (c *child) stop() {
+	select {
+	case <-c.done:
+		return
+	default:
+	}
+	_ = c.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-c.done:
+	case <-time.After(2 * time.Second):
+		_ = c.cmd.Process.Kill()
+		<-c.done
+	}
+}
+
+// tailBuffer keeps the last 4 KiB written to it.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > 4096 {
+		t.buf = t.buf[len(t.buf)-4096:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(string(t.buf))
+}
+
+// vfsLogLevel: MSBX_DEBUG=1 in the runner's environment raises virtiofsd's
+// log level (passed through by the CLI).
+func vfsLogLevel() string {
+	if os.Getenv("MSBX_DEBUG") != "" {
+		return "debug"
+	}
+	return "warn"
+}
+
+func chVerbosity() string {
+	if os.Getenv("MSBX_DEBUG") != "" {
+		return "-vv"
+	}
+	return "-v"
 }

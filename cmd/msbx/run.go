@@ -21,7 +21,17 @@ import (
 	"msbx/internal/dockerrt"
 	"msbx/internal/imgstore"
 	"msbx/internal/proto"
+	"msbx/internal/workspace"
 )
+
+func firstNonEmpty(a ...string) string {
+	for _, s := range a {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
 
 // hostIDs returns the container-side uid/gid that map to the host user
 // (DESIGN.md §2): the same ids on rootful Docker and Podman keep-id, 0 in a
@@ -66,7 +76,11 @@ func buildBase(ctx context.Context, args []string) error {
 		return err
 	}
 	defer rt.Close()
-	return rt.BuildImage(ctx, baseimage.Context(), baseimage.Tag, nil, os.Stderr)
+	var buildArgs map[string]*string
+	if m := os.Getenv("MSBX_APT_MIRROR"); m != "" {
+		buildArgs = map[string]*string{"APT_MIRROR": &m}
+	}
+	return rt.BuildImage(ctx, baseimage.Context(), baseimage.Tag, buildArgs, os.Stderr)
 }
 
 // cmdRootfs: `msbx rootfs <image>` builds (or finds) the root disk and prints it.
@@ -115,6 +129,8 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 	keep := fs.Bool("keep", false, "keep the VM directory (upper disk) after the run")
 	vmDirFlag := fs.String("vm-dir", "", "reuse this VM directory (its upper disk persists)")
 	userFlag := fs.String("user", "", "uid[:gid] to run as in the guest (default: the host user's)")
+	wsFlag := fs.String("workspace", "", "directory shared read-write at the same path (default: git toplevel, else the current directory)")
+	noWS := fs.Bool("no-workspace", false, "share no directory")
 	var image string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		image, args = args[0], args[1:]
@@ -166,12 +182,24 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 	if u != nil {
 		name = u.Username
 	}
+	var ws, wd string
+	if !*noWS {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return 1, err
+		}
+		if ws, err = workspace.Resolve(*wsFlag, cwd); err != nil {
+			return 1, err
+		}
+		wd = workspace.WorkingDir(ws, cwd)
+	}
 	gcfg := proto.GuestConfig{
+		Workspace:      ws,
 		Mode:           "run",
 		Hostname:       "msbx",
 		Cmd:            argv,
 		Env:            img.Env,
-		WorkingDir:     img.WorkingDir,
+		WorkingDir:     firstNonEmpty(wd, img.WorkingDir),
 		UID:            uint32(os.Getuid()),
 		GID:            uint32(os.Getgid()),
 		UserName:       name,
@@ -219,6 +247,18 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 
 	hostUID, hostGID := hostIDs(info)
 	upper := filepath.Join(vmDir, "upper.ext4")
+	binds := []mount.Mount{
+		{Type: mount.TypeBind, Source: rf.Path, Target: rf.Path, ReadOnly: true},
+		{Type: mount.TypeBind, Source: vmDir, Target: vmDir},
+	}
+	wsArgs := []string{}
+	if ws != "" {
+		// Same absolute path in the runner (and in the guest). Nothing else
+		// from the host user's files is mounted; never $HOME.
+		binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: ws, Target: ws})
+		wsArgs = []string{"--workspace", ws,
+			"--guest-uid", strconv.Itoa(int(gcfg.UID)), "--guest-gid", strconv.Itoa(int(gcfg.GID))}
+	}
 	t0 := time.Now()
 	out, errOut, code, err := rt.Run(ctx, dockerrt.RunnerSpec{
 		Name:     "msbx-run-" + id,
@@ -231,17 +271,14 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 		Pids:     256,
 		Network:  "none",
 		Labels:   map[string]string{"msbx.role": "run"},
-		Binds: []mount.Mount{
-			{Type: mount.TypeBind, Source: rf.Path, Target: rf.Path, ReadOnly: true},
-			{Type: mount.TypeBind, Source: vmDir, Target: vmDir},
-		},
-		Args: []string{"boot",
+		Binds:    binds,
+		Args: append([]string{"boot",
 			"--image-disk", rf.Path, "--upper-disk", upper,
 			"--upper-size-mib", strconv.FormatInt(*upperMiB, 10),
 			"--host-uid", strconv.Itoa(hostUID), "--host-gid", strconv.Itoa(hostGID),
 			"--cpus", strconv.Itoa(*cpus), "--mem", strconv.FormatInt(*memMiB, 10),
 			"--guest-config", string(gcfgJSON),
-		},
+		}, wsArgs...),
 	})
 	total := time.Since(t0)
 	printConsole(filepath.Join(runDir, "console.log"))
@@ -261,11 +298,20 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 		b, _ := json.Marshal(rep.TimingsMs)
 		fmt.Fprintf(os.Stderr, "msbx: timings %s total_with_container_ms=%d\n", b, total.Milliseconds())
 	}
+	if os.Getenv("MSBX_DEBUG") != "" && len(errOut) > 0 {
+		_ = os.WriteFile(filepath.Join(st.DataDir, "last-runner.log"), errOut, 0o660)
+	}
 	if !rep.OK {
+		if len(errOut) > 0 {
+			fmt.Fprintf(os.Stderr, "msbx: runner log (last lines):\n%s\n", lastLines(errOut, 25))
+		}
 		return 1, errors.New(rep.Error)
 	}
 	if *keep {
 		fmt.Fprintf(os.Stderr, "msbx: kept %s (reuse with --vm-dir)\n", vmDir)
+	}
+	if rep.ExitCode == nil {
+		return 1, fmt.Errorf("runner reported success without an exit code: %s", bytes.TrimSpace(out))
 	}
 	return *rep.ExitCode, nil
 }
@@ -287,4 +333,12 @@ func printConsole(path string) {
 		}
 		fmt.Println(line)
 	}
+}
+
+func lastLines(b []byte, n int) string {
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }

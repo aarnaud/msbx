@@ -70,6 +70,9 @@ func main() {
 	if cfg.Hostname != "" {
 		_ = unix.Sethostname([]byte(cfg.Hostname))
 	}
+	if err := mountWorkspace(cfg); err != nil {
+		fatal(host, "workspace: %v", err)
+	}
 	host.event(proto.EventRootfsReady)
 
 	code, err := runWorkload(cfg, host)

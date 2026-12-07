@@ -1,0 +1,9 @@
+# Build context for runner/Dockerfile: only what it COPYs.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!versions.env
+!build/vmlinux
+!build/cache/virtiofsd-*.tar.gz
