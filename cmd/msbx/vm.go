@@ -1,0 +1,362 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/moby/moby/api/types/mount"
+
+	"msbx/internal/baseimage"
+	"msbx/internal/config"
+	"msbx/internal/dockerrt"
+	"msbx/internal/imgstore"
+	"msbx/internal/lockfile"
+	"msbx/internal/proto"
+	"msbx/internal/workspace"
+)
+
+// vmEnv is everything a workspace command needs.
+type vmEnv struct {
+	rt          *dockerrt.Runtime
+	info        *dockerrt.Info
+	store       *imgstore.Store
+	cfg         *config.Config
+	ws, cwd     string
+	id          string
+	runDir      string
+	vmDir       string
+	runnerImage string
+}
+
+// commonFlags are accepted by every workspace command.
+type commonFlags struct {
+	workspace   string
+	image       string
+	cpus        int
+	mem         string
+	runnerImage string
+}
+
+func (c *commonFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&c.workspace, "workspace", "", "workspace directory (default: git toplevel, else the current directory)")
+	fs.StringVar(&c.image, "image", "", "guest image (default: from .msbx.yaml, else msbx-base)")
+	fs.IntVar(&c.cpus, "cpus", 0, "vCPUs")
+	fs.StringVar(&c.mem, "mem", "", "memory (MiB, or 4G...)")
+	fs.StringVar(&c.runnerImage, "runner-image", dockerrt.DefaultImage, "runner image")
+}
+
+func (c *commonFlags) file() *config.File {
+	f := &config.File{}
+	if c.image != "" {
+		f.Image = &c.image
+	}
+	if c.cpus != 0 {
+		f.CPUs = &c.cpus
+	}
+	if c.mem != "" {
+		f.Memory = &c.mem
+	}
+	return f
+}
+
+func vmID(ws string) string {
+	sum := sha256.Sum256([]byte(ws))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+func containerName(id string) string { return "msbx-" + id }
+
+func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	ws, err := workspace.Resolve(cf.workspace, cwd)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := config.Load(config.DetectHost(), ws, cf.file())
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Runtime != "container" {
+		return nil, errors.New("runtime: host is not implemented yet (phase k); use runtime: container")
+	}
+	rt, err := dockerrt.New()
+	if err != nil {
+		return nil, err
+	}
+	info, err := rt.Info(ctx)
+	if err != nil {
+		rt.Close()
+		return nil, fmt.Errorf("docker: %w", err)
+	}
+	st, err := newStore(rt, info, cf.runnerImage)
+	if err != nil {
+		rt.Close()
+		return nil, err
+	}
+	base, err := runtimeBase()
+	if err != nil {
+		rt.Close()
+		return nil, err
+	}
+	id := vmID(ws)
+	return &vmEnv{
+		rt: rt, info: info, store: st, cfg: cfg, ws: ws, cwd: workspace.WorkingDir(ws, cwd), id: id,
+		runDir: filepath.Join(base, id), vmDir: filepath.Join(st.DataDir, "vms", id),
+		runnerImage: cf.runnerImage,
+	}, nil
+}
+
+func (e *vmEnv) close() { e.rt.Close() }
+
+func (e *vmEnv) sessionSock() string { return filepath.Join(e.runDir, proto.SessionSocket) }
+
+// control sends one request to the runner's control socket.
+func control(runDir, op string, timeout time.Duration) (*proto.ControlResponse, error) {
+	c, err := net.DialTimeout("unix", filepath.Join(runDir, proto.ControlSocket), timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(timeout))
+	b, _ := json.Marshal(proto.ControlRequest{Op: op})
+	if _, err := c.Write(append(b, '\n')); err != nil {
+		return nil, err
+	}
+	line, err := bufio.NewReader(c).ReadBytes('\n')
+	if err != nil {
+		return nil, err
+	}
+	var resp proto.ControlResponse
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		return &resp, errors.New(resp.Error)
+	}
+	return &resp, nil
+}
+
+// ensure returns once the workspace VM is running and its session agent
+// answers, starting it if needed.
+func (e *vmEnv) ensure(ctx context.Context) (started bool, err error) {
+	st, err := e.rt.Inspect(ctx, containerName(e.id))
+	switch {
+	case err == nil && st.Running:
+		if _, err := control(e.runDir, "status", 2*time.Second); err == nil {
+			return false, nil
+		}
+		// Running but not answering: probably still booting (started by
+		// another msbx); wait for it.
+		return false, e.waitReady(ctx, st.ID, 60*time.Second)
+	case err == nil:
+		// Stopped runner left behind: its disks are kept, start afresh.
+		if err := e.rt.Remove(ctx, st.ID); err != nil {
+			return false, err
+		}
+	case !errors.Is(err, dockerrt.ErrNoContainer):
+		return false, err
+	}
+	return true, e.start(ctx)
+}
+
+func (e *vmEnv) resolveImage(ctx context.Context) (*dockerrt.ImageInfo, error) {
+	ref := e.cfg.Image
+	if lockfile.Pinned(ref) {
+		return e.store.Resolve(ctx, ref)
+	}
+	lock, err := lockfile.Read(e.ws)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", lockfile.Name, err)
+	}
+	if pinned, ok := lock.Images[ref]; ok {
+		return e.store.Resolve(ctx, pinned)
+	}
+	img, err := e.store.Resolve(ctx, ref)
+	if errors.Is(err, dockerrt.ErrImageNotFound) || (err != nil && ref == "msbx-base") {
+		if ref != "msbx-base" {
+			return nil, err
+		}
+		fmt.Fprintln(os.Stderr, "msbx: msbx-base is not built yet, building it (msbx build-base)")
+		if err := buildBase(ctx, nil); err != nil {
+			return nil, err
+		}
+		img, err = e.store.Resolve(ctx, baseimage.Tag)
+	}
+	if err != nil {
+		return nil, err
+	}
+	pinned := img.ID
+	if len(img.RepoDigests) > 0 {
+		pinned = img.RepoDigests[0]
+	}
+	lock.Images[ref] = pinned
+	if err := lock.Write(e.ws); err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(os.Stderr, "msbx: %s resolved to %s (recorded in %s)\n", ref, pinned, lockfile.Name)
+	return img, nil
+}
+
+func (e *vmEnv) start(ctx context.Context) error {
+	t0 := time.Now()
+	img, err := e.resolveImage(ctx)
+	if err != nil {
+		return err
+	}
+	rf, err := e.store.Build(ctx, img)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(e.vmDir, 0o770); err != nil {
+		return err
+	}
+	_ = os.Chmod(e.vmDir, 0o770)
+	_ = os.RemoveAll(e.runDir) // stale sockets from a previous run
+	if err := os.MkdirAll(e.runDir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(e.runDir, 0o1777) // private through the 0700 parent (DESIGN.md §3)
+
+	u, _ := user.Current()
+	name := "user"
+	if u != nil {
+		name = u.Username
+	}
+	gcfg := proto.GuestConfig{
+		Mode:       "serve",
+		Hostname:   "msbx-" + sanitizeHost(filepath.Base(e.ws)),
+		Env:        img.Env,
+		WorkingDir: e.ws,
+		UID:        uint32(os.Getuid()),
+		GID:        uint32(os.Getgid()),
+		UserName:   name,
+		Workspace:  e.ws,
+	}
+	gcfgJSON, _ := json.Marshal(gcfg)
+	hostUID, hostGID := hostIDs(e.info)
+	_, err = e.rt.StartDetached(ctx, dockerrt.RunnerSpec{
+		Name:     containerName(e.id),
+		Image:    e.runnerImage,
+		RunDir:   e.runDir,
+		CapAdd:   []string{"SETUID", "SETGID"},
+		GroupAdd: []string{strconv.Itoa(hostGID)},
+		CPUs:     float64(e.cfg.CPUs),
+		MemBytes: (e.cfg.MemoryMiB + 256) << 20,
+		Pids:     256,
+		Network:  "none",
+		Labels: map[string]string{
+			"msbx.role": "vm", "msbx.id": e.id, "msbx.workspace": e.ws, "msbx.image": img.ID,
+		},
+		Binds: []mount.Mount{
+			{Type: mount.TypeBind, Source: rf.Path, Target: rf.Path, ReadOnly: true},
+			{Type: mount.TypeBind, Source: e.vmDir, Target: e.vmDir},
+			{Type: mount.TypeBind, Source: e.ws, Target: e.ws},
+		},
+		Args: []string{"boot",
+			"--image-disk", rf.Path, "--upper-disk", filepath.Join(e.vmDir, "upper.ext4"),
+			"--upper-size-mib", strconv.FormatInt(e.cfg.UpperMiB, 10),
+			"--host-uid", strconv.Itoa(hostUID), "--host-gid", strconv.Itoa(hostGID),
+			"--workspace", e.ws, "--guest-uid", strconv.Itoa(int(gcfg.UID)), "--guest-gid", strconv.Itoa(int(gcfg.GID)),
+			"--cpus", strconv.Itoa(e.cfg.CPUs), "--mem", strconv.FormatInt(e.cfg.MemoryMiB, 10),
+			"--timeout", "30s",
+			"--guest-config", string(gcfgJSON),
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if err := e.waitReady(ctx, containerName(e.id), 60*time.Second); err != nil {
+		return err
+	}
+	if os.Getenv("MSBX_TIMINGS") != "" {
+		if r, err := control(e.runDir, "status", 2*time.Second); err == nil {
+			b, _ := json.Marshal(r.TimingsMs)
+			fmt.Fprintf(os.Stderr, "msbx: started in %d ms; runner timings %s\n", time.Since(t0).Milliseconds(), b)
+		}
+	}
+	return nil
+}
+
+// waitReady polls the control socket until the supervisor answers, failing
+// fast (with the runner's log) if the container exits.
+func (e *vmEnv) waitReady(ctx context.Context, container string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := control(e.runDir, "status", time.Second); err == nil {
+			return nil
+		}
+		st, err := e.rt.Inspect(ctx, container)
+		if err != nil || !st.Running {
+			logs, _ := e.rt.Logs(ctx, container, 30)
+			_ = e.rt.Remove(ctx, container)
+			return fmt.Errorf("the VM did not start; runner log:\n%s", lastLines([]byte(logs), 30))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("the VM did not become ready within %s (docker logs %s)", timeout, container)
+}
+
+// stop shuts the VM down gracefully and removes its runner; disks are kept.
+func (e *vmEnv) stop(ctx context.Context) error {
+	name := containerName(e.id)
+	st, err := e.rt.Inspect(ctx, name)
+	if errors.Is(err, dockerrt.ErrNoContainer) {
+		_ = os.RemoveAll(e.runDir)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.Running {
+		if _, err := control(e.runDir, "stop", 2*time.Second); err == nil {
+			wctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			_ = e.rt.Wait(wctx, st.ID)
+			cancel()
+		} else {
+			_ = e.rt.Stop(ctx, st.ID, 20*time.Second) // SIGTERM: same graceful path
+		}
+	}
+	if err := e.rt.Remove(ctx, st.ID); err != nil {
+		return err
+	}
+	return os.RemoveAll(e.runDir)
+}
+
+func sanitizeHost(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if len(out) > 40 {
+		out = out[:40]
+	}
+	if out == "" {
+		out = "vm"
+	}
+	return out
+}

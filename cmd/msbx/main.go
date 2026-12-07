@@ -1,6 +1,4 @@
 // msbx: run an OCI image inside a disposable microVM to sandbox coding agents.
-//
-// Phase (a) implements: build-kernel, build-runner, boot-test.
 package main
 
 import (
@@ -22,7 +20,20 @@ import (
 func usage() {
 	fmt.Fprint(os.Stderr, `usage: msbx <command> [flags]
 
-Commands available in this build (phases a-b):
+msbx                        create or reuse the VM for this workspace, attach its shell
+                            (Ctrl-] then d detaches; the shell keeps running)
+
+Workspace VM (phases a-d):
+  shell                     open an extra shell in the workspace VM
+  exec [-t|-T] -- cmd...    run a command in the workspace VM, with its exit code
+  detach [--session NAME]   detach every client of a session (default: main)
+  stop                      shut the workspace VM down (disks are kept)
+  rm [--purge]              stop it and delete its disks (--purge: also the cache disk)
+  ls                        list msbx VMs
+  config show               effective configuration and where each value comes from
+  Common flags: --workspace DIR --image REF --cpus N --mem SIZE
+
+Images and building:
   run <image> [-- cmd...]   run a command in a disposable VM built from <image>
   rootfs <image>            build (or find) the cached root disk for <image>
   build-base                build the default guest image (msbx-base)
@@ -34,13 +45,27 @@ Commands available in this build (phases a-b):
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		usage()
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if len(os.Args) < 2 || (len(os.Args[1]) > 0 && os.Args[1][0] == '-' && os.Args[1] != "-h" && os.Args[1] != "--help") {
+		exitWith(cmdDefault(ctx, os.Args[1:]))
+	}
 	var err error
 	switch os.Args[1] {
+	case "shell":
+		exitWith(cmdShell(ctx, os.Args[2:]))
+	case "exec":
+		exitWith(cmdExec(ctx, os.Args[2:]))
+	case "detach":
+		err = cmdDetach(ctx, os.Args[2:])
+	case "stop":
+		err = cmdStop(ctx, os.Args[2:])
+	case "rm":
+		err = cmdRm(ctx, os.Args[2:])
+	case "ls":
+		err = cmdLs(ctx, os.Args[2:])
+	case "config":
+		err = cmdConfig(ctx, os.Args[2:])
 	case "build-kernel":
 		err = runScript(ctx, "scripts/build-kernel.sh", os.Args[2:]...)
 	case "build-runner":
@@ -67,6 +92,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "msbx:", err)
 		os.Exit(1)
 	}
+}
+
+func exitWith(code int, err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "msbx:", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
 }
 
 func runScript(ctx context.Context, name string, args ...string) error {

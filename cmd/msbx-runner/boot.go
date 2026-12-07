@@ -98,9 +98,10 @@ func boot(args []string) (rep bootReport) {
 		return fail(fmt.Errorf("--guest-config: %w", err))
 	}
 	rep.Mode = gcfg.Mode
-	runMode := gcfg.Mode == "run"
+	serveMode := gcfg.Mode == "serve"
+	runMode := gcfg.Mode == "run" || serveMode // modes with a real root filesystem
 	if runMode && (o.imageDisk == "" || o.upperDisk == "") {
-		return fail(errors.New("run mode needs --image-disk and --upper-disk"))
+		return fail(errors.New(gcfg.Mode + " mode needs --image-disk and --upper-disk"))
 	}
 	gcfgLine, _ := json.Marshal(gcfg)
 
@@ -159,6 +160,18 @@ func boot(args []string) (rep bootReport) {
 		mark("virtiofsd_spawned")
 	}
 
+	// Host-side access to the guest's vsock ports goes through the bridge
+	// (cloud-hypervisor makes its vsock socket owner-only).
+	var bridgeSock string
+	if serveMode {
+		var br *child
+		var err error
+		if bridgeSock, br, err = startBridge(vsockSock); err != nil {
+			return fail(fmt.Errorf("vsock bridge: %w", err))
+		}
+		defer br.stop()
+	}
+
 	// VMM API socket: bound here, handed to the VMM as fd 3. The file inherits
 	// group sup from the setgid dir; 0660 lets the dropped runner connect.
 	apiLn, err := net.ListenUnix("unix", &net.UnixAddr{Name: apiSock, Net: "unix"})
@@ -206,11 +219,19 @@ func boot(args []string) (rep bootReport) {
 	}
 	mark("vmm_spawned")
 	chDone := make(chan error, 1)
-	go func() { chDone <- ch.Wait() }()
+	chExited := make(chan struct{})
+	go func() { err := ch.Wait(); close(chExited); chDone <- err }()
 	defer func() {
-		_ = ch.Process.Signal(syscall.SIGTERM)
 		select {
-		case <-chDone:
+		case <-chExited:
+			return
+		default:
+		}
+		if ch.Process.Signal(syscall.SIGTERM) != nil {
+			return // EPERM after the drop: the VMM dies with the container
+		}
+		select {
+		case <-chExited:
 		case <-time.After(2 * time.Second):
 			_ = ch.Process.Kill()
 		}
@@ -302,9 +323,53 @@ func boot(args []string) (rep bootReport) {
 		return fail(ctxErr(fmt.Errorf("no boot report from the init: %v (console: %s)", bootCtx.Err(), tail(o.consoleLog))))
 	}
 
+	// Serve mode: the VM is long-lived. Wait for the session agent, then
+	// expose the session and control sockets to the host CLI.
+	stopReq := make(chan struct{}, 1)
+	var sup *supervisor
+	if serveMode {
+		readyCtx, cancelReady := context.WithTimeout(sigCtx, o.timeout)
+	waitReady:
+		for {
+			select {
+			case ev := <-events:
+				if ev.Event == proto.EventRootfsReady {
+					mark(ev.Event)
+				}
+				if ev.Event == proto.EventError {
+					cancelReady()
+					return fail(errors.New("guest: " + ev.Error))
+				}
+				if ev.Event == proto.EventAgentReady {
+					mark(ev.Event)
+					break waitReady
+				}
+			case err := <-chDone:
+				cancelReady()
+				return fail(fmt.Errorf("cloud-hypervisor exited before the session agent was ready: %v (console: %s)", err, tail(o.consoleLog)))
+			case <-readyCtx.Done():
+				cancelReady()
+				return fail(fmt.Errorf("session agent not ready: %v (console: %s)", readyCtx.Err(), tail(o.consoleLog)))
+			}
+		}
+		cancelReady()
+		sup = &supervisor{api: api, runDir: o.runDir, vsock: bridgeSock, timings: rep.TimingsMs, stop: stopReq}
+		if err := sup.listen(); err != nil {
+			return fail(err)
+		}
+		defer sup.close()
+		mark("supervisor_ready")
+		// Readiness marker for `docker logs` and humans; the CLI polls
+		// control.sock.
+		fmt.Fprintln(os.Stderr, "msbx-runner: ready")
+	}
+
 	vmmExited := false
 	for !vmmExited {
 		select {
+		case <-stopReq:
+			mark("stop_requested")
+			go gracefulStop(api, bridgeSock)
 		case ev := <-events:
 			switch ev.Event {
 			case proto.EventRootfsReady, proto.EventWorkloadStarted:
@@ -320,6 +385,14 @@ func boot(args []string) (rep bootReport) {
 			mark("vmm_exited")
 			vmmExited = true
 		case <-sigCtx.Done():
+			if serveMode {
+				// docker stop: shut the guest down cleanly, then wait for the
+				// VMM (Docker's stop timeout bounds the whole thing).
+				mark("stop_requested")
+				go gracefulStop(api, bridgeSock)
+				sigCtx = context.Background()
+				continue
+			}
 			_ = api.Shutdown(context.Background())
 			return fail(errors.New("interrupted"))
 		}
@@ -327,7 +400,7 @@ func boot(args []string) (rep bootReport) {
 	if rep.Error != "" {
 		return rep
 	}
-	if runMode && rep.ExitCode == nil {
+	if gcfg.Mode == "run" && rep.ExitCode == nil {
 		return fail(fmt.Errorf("VM stopped without a workload exit report (console: %s)", tail(o.consoleLog)))
 	}
 	rep.OK = true
@@ -485,18 +558,27 @@ type child struct {
 	log  tailBuffer
 }
 
+// stop asks the child to exit and waits a bounded time. After the privilege
+// drop the runner (uid sup) may not signal children running as other uids
+// (EPERM): that is fine, they die with the container (the runner is its PID 1,
+// and every child has Pdeathsig=SIGKILL). Never blocks indefinitely.
 func (c *child) stop() {
 	select {
 	case <-c.done:
 		return
 	default:
 	}
-	_ = c.cmd.Process.Signal(syscall.SIGTERM)
+	if err := c.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		return
+	}
 	select {
 	case <-c.done:
 	case <-time.After(2 * time.Second):
 		_ = c.cmd.Process.Kill()
-		<-c.done
+		select {
+		case <-c.done:
+		case <-time.After(time.Second):
+		}
 	}
 }
 

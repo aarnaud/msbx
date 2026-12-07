@@ -12,7 +12,9 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
@@ -274,4 +276,126 @@ func (r *Runtime) BuildImage(ctx context.Context, buildCtx io.Reader, tag string
 			fmt.Fprint(progress, m.Stream)
 		}
 	}
+}
+
+// StartDetached creates and starts a long-lived runner (one per VM). The
+// container is the VM's supervisor: restart policy "no", stopped with SIGTERM
+// (graceful guest poweroff) and a stop timeout covering it.
+func (r *Runtime) StartDetached(ctx context.Context, s RunnerSpec) (string, error) {
+	hc, err := RunnerHostConfig(s)
+	if err != nil {
+		return "", err
+	}
+	hc.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyDisabled}
+	stopTimeout := 20
+	created, err := r.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: s.Name,
+		Config: &container.Config{
+			Image: s.Image, Cmd: s.Args, Labels: s.Labels, User: s.User, StopTimeout: &stopTimeout,
+		},
+		HostConfig: hc,
+	})
+	if err != nil {
+		return "", err
+	}
+	if _, err := r.cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
+		_, _ = r.cli.ContainerRemove(context.WithoutCancel(ctx), created.ID, client.ContainerRemoveOptions{Force: true})
+		return "", err
+	}
+	return created.ID, nil
+}
+
+// ContainerState is what msbx needs to know about a runner.
+type ContainerState struct {
+	ID       string
+	Name     string
+	Running  bool
+	ExitCode int
+	Labels   map[string]string
+	Status   string // human readable ("Up 5 minutes")
+	Created  time.Time
+}
+
+// ErrNoContainer is returned for unknown containers.
+var ErrNoContainer = errors.New("no such container")
+
+func (r *Runtime) Inspect(ctx context.Context, name string) (*ContainerState, error) {
+	res, err := r.cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if err != nil {
+		if cerrdefs.IsNotFound(err) {
+			return nil, ErrNoContainer
+		}
+		return nil, err
+	}
+	c := res.Container
+	st := &ContainerState{ID: c.ID, Name: strings.TrimPrefix(c.Name, "/")}
+	if c.State != nil {
+		st.Running, st.ExitCode = c.State.Running, c.State.ExitCode
+	}
+	if c.Config != nil {
+		st.Labels = c.Config.Labels
+	}
+	return st, nil
+}
+
+// List returns containers carrying label key=value (running or not).
+func (r *Runtime) List(ctx context.Context, key, value string) ([]ContainerState, error) {
+	res, err := r.cli.ContainerList(ctx, client.ContainerListOptions{
+		All: true, Filters: make(client.Filters).Add("label", key+"="+value),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ContainerState, 0, len(res.Items))
+	for _, c := range res.Items {
+		name := ""
+		if len(c.Names) > 0 {
+			name = strings.TrimPrefix(c.Names[0], "/")
+		}
+		out = append(out, ContainerState{
+			ID: c.ID, Name: name, Running: c.State == container.StateRunning,
+			Labels: c.Labels, Status: c.Status, Created: time.Unix(c.Created, 0),
+		})
+	}
+	return out, nil
+}
+
+// Wait blocks until the container is not running (or ctx expires).
+func (r *Runtime) Wait(ctx context.Context, id string) error {
+	w := r.cli.ContainerWait(ctx, id, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
+	select {
+	case <-w.Result:
+		return nil
+	case err := <-w.Error:
+		return err
+	}
+}
+
+func (r *Runtime) Stop(ctx context.Context, id string, timeout time.Duration) error {
+	secs := int(timeout.Seconds())
+	_, err := r.cli.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: &secs})
+	if cerrdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func (r *Runtime) Remove(ctx context.Context, id string) error {
+	_, err := r.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true})
+	if cerrdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// Logs returns the last n lines of the container's combined output.
+func (r *Runtime) Logs(ctx context.Context, id string, n int) (string, error) {
+	rc, err := r.cli.ContainerLogs(ctx, id, client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Tail: strconv.Itoa(n)})
+	if err != nil {
+		return "", err
+	}
+	defer rc.Close()
+	var o bytes.Buffer
+	_, err = stdcopy.StdCopy(&o, &o, io.LimitReader(rc, 4<<20))
+	return o.String(), err
 }

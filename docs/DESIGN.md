@@ -1,6 +1,6 @@
 # msbx design
 
-Status: phases (a)–(c) — runner image, kernel, boot, image → rootfs → overlay, virtiofs workspace. Sections
+Status: phases (a)–(d) — runner image, kernel, boot, image → rootfs → overlay, virtiofs workspace, supervisor + sessions. Sections
 marked **(verified)** were checked against the pinned upstream release (help
 output and docs copied in `docs/verified/`) or by experiment; **(pending KVM)**
 means it needs a KVM-enabled host and has not been measured yet.
@@ -381,3 +381,126 @@ by hole punching: 0.36 s for 50 GiB, 6.7 MB allocated, all 400 groups
 an unmounted test disk before relying on discard and fstrim. Fallback options: the
 io_uring backend (needs a seccomp profile allowing io_uring) or disabling
 write-zeroes for the guest.
+
+## 9. Supervisor, sessions, `msbx` UX (phase d)
+
+### Lifecycle
+- **VM id** = first 12 hex digits of sha256(canonical workspace path). Runner
+  container `msbx-<id>`, labels `msbx.role=vm`, `msbx.id`, `msbx.workspace`,
+  `msbx.image`; restart policy `no`; stop timeout 20 s.
+- **The runner container is the supervisor.** It is detached, so it survives
+  terminal close, SSH disconnect and SIGHUP of the client. Disks live in
+  `<data>/vms/<id>/` (upper persists across `stop`/start; deleted by `rm`),
+  sockets in `<runtime>/<id>/` (removed on `stop`).
+- `msbx`: resolve the workspace → reuse a running VM (control `status`
+  answers) or start one (`serve` mode) → attach the `main` session, or open
+  it if none is running. A runner that is running but not answering yet
+  (another `msbx` is starting it) is waited for. A stopped runner left
+  behind is removed and the VM is started afresh on the same disks.
+- `stop`: control `stop` → the guest agent kills every process (SIGTERM, 3 s,
+  SIGKILL), syncs and powers off → CH exits → the runner exits → the CLI
+  removes the container and the run dir. If the guest does not power off in
+  8 s, the runner forces `vm.shutdown` + `vmm.shutdown`. `docker stop`
+  (SIGTERM) takes the same path. Measured: 164 ms for an idle VM; 3 s more
+  when a process ignores SIGTERM (it is then killed).
+- `rm [--purge]`: `stop`, delete the VM dir (and the cache disk with
+  `--purge`, phase i).
+
+### Sockets and the vsock bridge (finding)
+**cloud-hypervisor sets `umask(0o077)` at startup**
+(`cloud-hypervisor/src/main.rs`). Its host-side vsock socket is therefore
+owner-only: only the VMM uid can open guest connections. The runner (uid sup)
+reaches the guest through a **vsock bridge**: `msbx-runner vsock-bridge` runs
+as the VMM uid with no capabilities and relays bytes from a socket the runner
+bound as root in `/run/msbx-vmm` (root:sup 0660, passed as fd 3) to the vsock
+socket. Clients still do the `CONNECT <port>` handshake themselves. No new
+privilege: the VMM uid already reaches the guest.
+
+In the shared run dir the supervisor serves:
+- `session.sock`: each connection is relayed (with half-close) to the guest
+  session agent (vsock 1025);
+- `control.sock`: one JSON line each way: `status` (CH state + boot
+  timings), `stop`, `pause`, `resume`.
+
+Both are 0666 and protected by the 0700 run-dir parent on the host. In the
+runner, virtiofsd's uid can reach them too. That uid only matters if
+virtiofsd is compromised, which takes a guest compromise first, so a guest
+shell gained this way is no escalation (§4).
+
+### Session agent (guest, inside the init)
+- Listens on vsock 1025 and **accepts only CID 2** (the host). The guest
+  kernel has no vsock loopback transport, and the agent checks the peer CID
+  anyway, so a guest process cannot drive it to get sessions as another uid.
+- Wire protocol (`internal/session`): frames `[type u8][len u32 BE][payload]`,
+  payload ≤ 1 MiB (checked before allocation). Types: Ctrl (JSON), Stdin,
+  Stdout, Stderr, Exit. Ops: open, attach, list, kick, detach, resize, signal,
+  eof, poweroff, settime (for phase j).
+- Sessions run as the guest user (host uid/gid) with `setsid`.
+  - TTY sessions get a private-devpts pty; the slave is chowned to the user;
+    the master stays open when clients leave.
+  - Non-tty sessions get three pipes, so stdout and stderr stay separate,
+    stdin EOF is forwarded, and the exit code is returned.
+- Scrollback: 64 KiB ring per session, replayed on attach. Several clients
+  can attach to one session. Each client has a 256-frame queue. A client that
+  cannot keep up is **dropped, never waited for**; it can reattach and get
+  the scrollback. The session is never blocked.
+- Exit: the reaper delivers the status; output pipes get a 2 s grace period
+  to drain (a background child may hold them open), then `Exit{code}` is
+  sent to every client. Exited sessions stay attachable for 60 s.
+- **Central reaper.** PID 1 reaps every orphan, while the agent needs the
+  statuses of its own children. One reaper goroutine is the only caller of
+  `wait4`. It dispatches statuses to pids registered under the same lock as
+  `fork`, so an instantly exiting child is never missed.
+- Stopping everything: `kill(-1, SIGTERM)`, then poll `/proc` for user-space
+  processes. `kill(-1, 0)` cannot be used for this: kernel threads make it
+  succeed, which cost 5 s per stop before the fix.
+
+### Client
+- Raw mode when stdin is a terminal. `SIGWINCH` → resize. Escape:
+  `Ctrl-]` then `d` detaches, `Ctrl-]` twice sends one `Ctrl-]`.
+- Non-tty `exec`: SIGINT/TERM/HUP/QUIT are forwarded to the remote process
+  group instead of killing the client. `-t`/`-T` force or forbid a pty.
+- Commands: `msbx`, `shell`, `exec`, `detach [--session]` (kicks every client
+  of a session), `stop`, `rm`, `ls` (state, live sessions, upper disk
+  allocated/apparent), `config show`.
+
+### Configuration and lock file
+- Precedence: flags > `<workspace>/.msbx.yaml` > `~/.config/msbx/config.yaml`
+  > defaults. Unknown keys are errors (a typo must not silently fall back to
+  a default). `msbx config show` prints each value with its source.
+  Defaults: cpus = clamp(host/2, 1, 4), memory = min(4096 MiB, 50 % of host
+  RAM), image `msbx-base` (built on first use), disks 50/100/50 GiB.
+- `.msbx.lock` (workspace root): a reference without a digest is resolved
+  once, and its repo digest (or local image ID) is recorded and printed. Later
+  starts use the pinned value. Delete an entry to re-resolve.
+
+### Tests (rootful Docker, this host)
+`test/session.py` drives `msbx` through a real pty. 15 checks, stable across 8
+runs (3 from a cold VM):
+- attach; the shell has a pty; window size and live resize are forwarded;
+  cwd = host cwd;
+- `Ctrl-] d` detaches with exit 0;
+- reattach replays the scrollback; killing the attached client (SIGKILL, as
+  a closed terminal) leaves the job running, and its full output is there on
+  reattach;
+- `msbx ls`; `msbx detach` kicks the client;
+- the shell's exit code propagates and a fresh `main` opens next time;
+- `exec` with stdin, separate stdout/stderr and exit code;
+- SIGINT forwarded to a remote command.
+
+`test/workspace.sh` still passes (14/14).
+
+### Measured (5 cold starts, 2 vCPU, debian:trixie-slim, ms)
+| Milestone | median | min | max |
+|---|---|---|---|
+| VM created (since runner start) | 10 | 9 | 10 |
+| `vm.boot` returned | 53 | 45 | 58 |
+| **guest init running** | **232** | 202 | 232 |
+| root assembled, workspace mounted, agent ready | 270 | 226 | 272 |
+| `msbx` → VM ready (incl. container start) | 482 | 435 | 491 |
+| `msbx exec -- true` total, cold | 516 | 463 | 526 |
+| `msbx exec` on a running VM | 26 | | |
+
+The 300 ms target is met. The init starts later than in the hello boot of
+phase (a) (232 against 165 ms): 2 extra virtio-blk devices and the virtio-fs
+device are probed. Room left: device probing order, `quiet` already set.

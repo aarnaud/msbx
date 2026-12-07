@@ -1,0 +1,178 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"msbx/internal/chapi"
+	"msbx/internal/hvsock"
+	"msbx/internal/proto"
+	"msbx/internal/session"
+)
+
+// The supervisor serves proto.SessionSocket and proto.ControlSocket in the
+// shared run dir. The run dir is private to the host user (0700 parent on the
+// host); inside the runner the only other uid able to reach it is
+// virtiofsd's, which is guest-reachable anyway (DESIGN.md §9).
+
+type supervisor struct {
+	api     *chapi.Client
+	runDir  string
+	vsock   string
+	timings map[string]float64
+	stop    chan<- struct{}
+
+	mu  sync.Mutex
+	lns []net.Listener
+}
+
+func (s *supervisor) listen() error {
+	for _, srv := range []struct {
+		name string
+		fn   func(net.Conn)
+	}{{proto.SessionSocket, s.proxySession}, {proto.ControlSocket, s.control}} {
+		p := filepath.Join(s.runDir, srv.name)
+		_ = os.Remove(p)
+		ln, err := net.Listen("unix", p)
+		if err != nil {
+			return err
+		}
+		if err := os.Chmod(p, 0o666); err != nil {
+			ln.Close()
+			return err
+		}
+		s.lns = append(s.lns, ln)
+		go func(ln net.Listener, fn func(net.Conn)) {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go fn(c)
+			}
+		}(ln, srv.fn)
+	}
+	return nil
+}
+
+func (s *supervisor) close() {
+	for _, ln := range s.lns {
+		ln.Close()
+	}
+}
+
+// proxySession relays one host connection to the guest session agent.
+func (s *supervisor) proxySession(c net.Conn) {
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	g, err := hvsock.Dial(ctx, s.vsock, proto.PortSession)
+	cancel()
+	if err != nil {
+		// Speak the protocol so the client gets a readable error.
+		_ = session.NewConn(c).WriteJSON(session.FrameCtrl, session.Response{Error: "guest session agent unreachable: " + err.Error()})
+		return
+	}
+	defer g.Close()
+	relay(c.(*net.UnixConn), g)
+}
+
+// relay copies both ways with half-close, so EOF in one direction is
+// propagated without tearing down the other.
+func relay(a *net.UnixConn, b *hvsock.Conn) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(b.UnixConn, a)
+		_ = b.CloseWrite()
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(a, b) // b.Read keeps bytes buffered during the handshake
+		_ = a.CloseWrite()
+	}()
+	wg.Wait()
+}
+
+func (s *supervisor) control(c net.Conn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	line, err := bufio.NewReaderSize(c, 4096).ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return
+	}
+	var req proto.ControlRequest
+	resp := proto.ControlResponse{}
+	if json.Unmarshal(line, &req) != nil {
+		resp.Error = "bad request"
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		switch req.Op {
+		case "status":
+			info, err := s.api.Info(ctx)
+			if err != nil {
+				resp.Error = err.Error()
+				break
+			}
+			resp.OK, resp.State, resp.TimingsMs = true, info.State, s.timings
+		case "stop":
+			select {
+			case s.stop <- struct{}{}:
+			default:
+			}
+			resp.OK = true
+		case "pause":
+			if err := s.api.Pause(ctx); err != nil {
+				resp.Error = err.Error()
+			} else {
+				resp.OK = true
+			}
+		case "resume":
+			if err := s.api.Resume(ctx); err != nil {
+				resp.Error = err.Error()
+			} else {
+				resp.OK = true
+			}
+		default:
+			resp.Error = "unknown op"
+		}
+	}
+	b, _ := json.Marshal(resp)
+	_, _ = c.Write(append(b, '\n'))
+}
+
+// gracefulStop asks the guest to stop its processes, sync and power off;
+// falls back to a VMM-level shutdown if it does not happen in time.
+func gracefulStop(api *chapi.Client, vsock string) {
+	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, "msbx-runner: "+f+"\n", a...) }
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if g, err := hvsock.Dial(ctx, vsock, proto.PortSession); err == nil {
+		_ = g.SetDeadline(time.Now().Add(3 * time.Second))
+		conn := session.NewConn(g)
+		err := conn.WriteJSON(session.FrameCtrl, session.Request{Op: session.OpPoweroff})
+		_, _, rerr := conn.ReadFrame()
+		g.Close()
+		logf("guest poweroff requested (write: %v, reply: %v)", err, rerr)
+		// The guest powers off by itself; CH then exits (exit-vmm default).
+		time.Sleep(8 * time.Second)
+	} else {
+		logf("guest unreachable for poweroff: %v", err)
+	}
+	// Still here: force it.
+	logf("guest still running, forcing a VMM shutdown")
+	sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer scancel()
+	logf("vm.shutdown: %v", api.Shutdown(sctx))
+	logf("vmm.shutdown: %v", api.ShutdownVMM(sctx))
+}

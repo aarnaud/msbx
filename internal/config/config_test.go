@@ -1,0 +1,82 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDefaults(t *testing.T) {
+	for _, c := range []struct {
+		h    Host
+		cpus int
+		mem  int64
+	}{
+		{Host{CPUs: 16, MemMiB: 64 << 10}, 4, 4096},
+		{Host{CPUs: 1, MemMiB: 2048}, 1, 1024},
+		{Host{CPUs: 6, MemMiB: 6000}, 3, 3000},
+	} {
+		d := Defaults(c.h)
+		if d.CPUs != c.cpus || d.MemoryMiB != c.mem {
+			t.Errorf("%+v: cpus=%d mem=%d, want %d %d", c.h, d.CPUs, d.MemoryMiB, c.cpus, c.mem)
+		}
+	}
+}
+
+func TestPrecedence(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	ws := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(cfgHome, "msbx"), 0o755))
+	must(t, os.WriteFile(filepath.Join(cfgHome, "msbx", "config.yaml"), []byte("cpus: 2\nmemory: 2G\nimage: user-img\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("image: ws-img\nports: [3000, \"8080:3000\"]\ndisks:\n  upper: 10G\n"), 0o644))
+	cpus := 3
+	c, err := Load(Host{CPUs: 16, MemMiB: 65536}, ws, &File{CPUs: &cpus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CPUs != 3 || c.Sources["cpus"] != SourceFlag {
+		t.Errorf("cpus %d from %s", c.CPUs, c.Sources["cpus"])
+	}
+	if c.MemoryMiB != 2048 || c.Sources["memory"] != filepath.Join(cfgHome, "msbx", "config.yaml") {
+		t.Errorf("memory %d from %s", c.MemoryMiB, c.Sources["memory"])
+	}
+	if c.Image != "ws-img" || c.Sources["image"] != filepath.Join(ws, ".msbx.yaml") {
+		t.Errorf("image %s from %s", c.Image, c.Sources["image"])
+	}
+	if c.UpperMiB != 10240 || len(c.Ports) != 2 || c.Ports[1] != "8080:3000" {
+		t.Errorf("upper %d ports %v", c.UpperMiB, c.Ports)
+	}
+	if c.Sources["runtime"] != SourceDefault {
+		t.Errorf("runtime source %s", c.Sources["runtime"])
+	}
+}
+
+func TestUnknownKeyRejected(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ws := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("cpu: 2\n"), 0o644))
+	if _, err := Load(Host{CPUs: 4, MemMiB: 8192}, ws, nil); err == nil {
+		t.Fatal("typo'd key accepted")
+	}
+}
+
+func TestParseMiB(t *testing.T) {
+	for in, want := range map[string]int64{"4096": 4096, "4G": 4096, "4GiB": 4096, "512M": 512, "50G": 51200, "1T": 1 << 20, "2048K": 2} {
+		if got, err := ParseMiB(in); err != nil || got != want {
+			t.Errorf("ParseMiB(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "x", "-1G", "0"} {
+		if _, err := ParseMiB(in); err == nil {
+			t.Errorf("ParseMiB(%q) accepted", in)
+		}
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

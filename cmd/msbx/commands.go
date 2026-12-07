@@ -1,0 +1,265 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"golang.org/x/term"
+
+	"msbx/internal/client"
+	"msbx/internal/config"
+	"msbx/internal/dockerrt"
+	"msbx/internal/session"
+	"msbx/internal/workspace"
+)
+
+const mainSession = "main"
+
+func parseWS(name string, args []string) (*commonFlags, *flag.FlagSet) {
+	cf := &commonFlags{}
+	fs := flag.NewFlagSet(name, flag.ExitOnError)
+	cf.register(fs)
+	return cf, fs
+}
+
+func termEnv() []string {
+	t := os.Getenv("TERM")
+	if t == "" {
+		t = "xterm-256color"
+	}
+	env := []string{"TERM=" + t}
+	for _, k := range []string{"COLORTERM", "LANG", "LC_ALL"} {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
+// cmdDefault: `msbx` — create or reuse the workspace VM, attach the main shell.
+func cmdDefault(ctx context.Context, args []string) (int, error) {
+	cf, fs := parseWS("msbx", args)
+	_ = fs.Parse(args)
+	e, err := newVMEnv(ctx, cf)
+	if err != nil {
+		return 1, err
+	}
+	defer e.close()
+	if _, err := e.ensure(ctx); err != nil {
+		return 1, err
+	}
+	cl := client.New(e.sessionSock())
+	s, err := cl.Find(mainSession)
+	if err != nil {
+		return 1, err
+	}
+	req := session.Request{Op: session.OpOpen, Name: mainSession, TTY: true, Cwd: e.cwd, Env: termEnv()}
+	if s != nil {
+		req = session.Request{Op: session.OpAttach, ID: s.ID, TTY: true}
+		fmt.Fprintf(os.Stderr, "msbx: reattaching to %s (Ctrl-] d to detach)\r\n", e.ws)
+	} else {
+		fmt.Fprintf(os.Stderr, "msbx: %s (Ctrl-] d to detach)\r\n", e.ws)
+	}
+	return interact(cl, req)
+}
+
+func cmdShell(ctx context.Context, args []string) (int, error) {
+	cf, fs := parseWS("shell", args)
+	_ = fs.Parse(args)
+	e, err := newVMEnv(ctx, cf)
+	if err != nil {
+		return 1, err
+	}
+	defer e.close()
+	if _, err := e.ensure(ctx); err != nil {
+		return 1, err
+	}
+	return interact(client.New(e.sessionSock()), session.Request{Op: session.OpOpen, TTY: true, Cwd: e.cwd, Env: termEnv()})
+}
+
+// cmdExec: `msbx exec [-t|-T] -- cmd...`; exit code of cmd.
+func cmdExec(ctx context.Context, args []string) (int, error) {
+	cf, fs := parseWS("exec", args)
+	forceTTY := fs.Bool("t", false, "allocate a pty even if stdin is not a terminal")
+	noTTY := fs.Bool("T", false, "never allocate a pty")
+	_ = fs.Parse(args)
+	argv := fs.Args()
+	if len(argv) == 0 {
+		return 2, errors.New("usage: msbx exec [flags] -- cmd [args...]")
+	}
+	e, err := newVMEnv(ctx, cf)
+	if err != nil {
+		return 1, err
+	}
+	defer e.close()
+	if _, err := e.ensure(ctx); err != nil {
+		return 1, err
+	}
+	tty := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	if *forceTTY {
+		tty = true
+	}
+	if *noTTY {
+		tty = false
+	}
+	return interact(client.New(e.sessionSock()), session.Request{Op: session.OpOpen, Argv: argv, TTY: tty, Cwd: e.cwd, Env: termEnv()})
+}
+
+func interact(cl *client.Client, req session.Request) (int, error) {
+	code, err := cl.Interact(req, os.Stdin, os.Stdout, os.Stderr)
+	if errors.Is(err, client.ErrDetached) {
+		fmt.Fprintf(os.Stderr, "\r\nmsbx: detached, the session keeps running (run msbx to reattach)\r\n")
+		return 0, nil
+	}
+	return code, err
+}
+
+func cmdDetach(ctx context.Context, args []string) error {
+	cf, fs := parseWS("detach", args)
+	name := fs.String("session", mainSession, "session name")
+	_ = fs.Parse(args)
+	e, err := newVMEnv(ctx, cf)
+	if err != nil {
+		return err
+	}
+	defer e.close()
+	_, err = client.New(e.sessionSock()).Call(session.Request{Op: session.OpKick, Name: *name})
+	return err
+}
+
+func cmdStop(ctx context.Context, args []string) error {
+	cf, fs := parseWS("stop", args)
+	_ = fs.Parse(args)
+	e, err := newVMEnv(ctx, cf)
+	if err != nil {
+		return err
+	}
+	defer e.close()
+	return e.stop(ctx)
+}
+
+// cmdRm stops the VM and deletes its disks (upper, docker). The cache disk
+// survives unless --purge (phase i).
+func cmdRm(ctx context.Context, args []string) error {
+	cf, fs := parseWS("rm", args)
+	purge := fs.Bool("purge", false, "also delete the persistent cache disk")
+	_ = fs.Parse(args)
+	e, err := newVMEnv(ctx, cf)
+	if err != nil {
+		return err
+	}
+	defer e.close()
+	if err := e.stop(ctx); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(e.vmDir); err != nil {
+		return err
+	}
+	if *purge {
+		if err := os.RemoveAll(filepath.Join(e.store.DataDir, "cache", e.id)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cmdLs(ctx context.Context, args []string) error {
+	rt, err := dockerrt.New()
+	if err != nil {
+		return err
+	}
+	defer rt.Close()
+	vms, err := rt.List(ctx, "msbx.role", "vm")
+	if err != nil {
+		return err
+	}
+	dd, err := dataDir()
+	if err != nil {
+		return err
+	}
+	base, err := runtimeBase()
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tSTATE\tSESSIONS\tUPPER (used/size)\tWORKSPACE")
+	for _, v := range vms {
+		id := v.Labels["msbx.id"]
+		state, sessions := "stopped", "-"
+		if v.Running {
+			state = "running"
+			if r, err := control(filepath.Join(base, id), "status", time.Second); err == nil {
+				state = r.State
+				if resp, err := client.New(filepath.Join(base, id, "session.sock")).Call(session.Request{Op: session.OpList}); err == nil {
+					n := 0
+					for _, s := range resp.Sessions {
+						if !s.Exited {
+							n++
+						}
+					}
+					sessions = fmt.Sprint(n)
+				}
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", id, state, sessions, diskUsage(filepath.Join(dd, "vms", id, "upper.ext4")), v.Labels["msbx.workspace"])
+	}
+	return tw.Flush()
+}
+
+// diskUsage: allocated / apparent size of a sparse disk file.
+func diskUsage(path string) string {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "-"
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "-"
+	}
+	return fmt.Sprintf("%s/%s", human(st.Blocks*512), human(fi.Size()))
+}
+
+func human(b int64) string {
+	const k = 1024
+	switch {
+	case b >= k*k*k:
+		return fmt.Sprintf("%.1fG", float64(b)/(k*k*k))
+	case b >= k*k:
+		return fmt.Sprintf("%.0fM", float64(b)/(k*k))
+	default:
+		return fmt.Sprintf("%dK", b/k)
+	}
+}
+
+func cmdConfig(ctx context.Context, args []string) error {
+	if len(args) == 0 || args[0] != "show" {
+		return errors.New("usage: msbx config show [--workspace DIR]")
+	}
+	cf, fs := parseWS("config show", args[1:])
+	_ = fs.Parse(args[1:])
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	ws, err := workspace.Resolve(cf.workspace, cwd)
+	if err != nil {
+		return err
+	}
+	c, err := config.Load(config.DetectHost(), ws, cf.file())
+	if err != nil {
+		return err
+	}
+	fmt.Printf("workspace     = %s\n", ws)
+	fmt.Printf("vm id         = %s\n", vmID(ws))
+	for _, l := range c.Show() {
+		fmt.Println(l)
+	}
+	return nil
+}

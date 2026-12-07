@@ -56,6 +56,9 @@ func main() {
 	case "mkfs":
 		r := mkfs(args)
 		out, ok = r, r.OK
+	case "vsock-bridge":
+		vsockBridge(args)
+		return
 	default:
 		fmt.Fprintf(os.Stderr, "msbx-runner: unknown command %q\n", cmd)
 		os.Exit(2)

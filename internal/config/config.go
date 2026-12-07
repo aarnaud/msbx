@@ -1,0 +1,291 @@
+// Package config loads msbx settings with their provenance.
+//
+// Precedence: CLI flags > <workspace>/.msbx.yaml > ~/.config/msbx/config.yaml
+// > built-in defaults. Every effective value records where it came from, for
+// `msbx config show`.
+package config
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// File is the YAML schema (.msbx.yaml and the user config).
+type File struct {
+	Runtime     *string   `yaml:"runtime"`
+	CPUs        *int      `yaml:"cpus"`
+	Memory      *string   `yaml:"memory"` // MiB as a number, or a size: 4096, 4G, 4096M
+	Image       *string   `yaml:"image"`
+	Docker      *bool     `yaml:"docker"`
+	Ports       []string  `yaml:"ports"`
+	AutoForward *bool     `yaml:"auto_forward"`
+	Disks       *DiskFile `yaml:"disks"`
+}
+
+type DiskFile struct {
+	Upper  *string `yaml:"upper"`
+	Docker *string `yaml:"docker"`
+	Cache  *string `yaml:"cache"`
+}
+
+// Config is the effective configuration.
+type Config struct {
+	Runtime     string
+	CPUs        int
+	MemoryMiB   int64
+	Image       string
+	Docker      bool
+	Ports       []string
+	AutoForward bool
+	UpperMiB    int64
+	DockerMiB   int64
+	CacheMiB    int64
+
+	// Source of each key: "default", "flag", a file path.
+	Sources map[string]string
+}
+
+const (
+	SourceDefault = "default"
+	SourceFlag    = "flag"
+)
+
+// Host facts used by the defaults (overridable in tests).
+type Host struct {
+	CPUs   int
+	MemMiB int64
+}
+
+func DetectHost() Host {
+	return Host{CPUs: runtime.NumCPU(), MemMiB: memTotalMiB()}
+}
+
+// Defaults per the spec: cpus = clamp(host/2, 1, 4); memory 4096 MiB capped
+// at 50 % of host RAM; image msbx-base; runtime container.
+func Defaults(h Host) *Config {
+	cpus := h.CPUs / 2
+	if cpus < 1 {
+		cpus = 1
+	}
+	if cpus > 4 {
+		cpus = 4
+	}
+	mem := int64(4096)
+	if h.MemMiB > 0 && mem > h.MemMiB/2 {
+		mem = h.MemMiB / 2
+	}
+	c := &Config{
+		Runtime: "container", CPUs: cpus, MemoryMiB: mem, Image: "msbx-base",
+		UpperMiB: 50 << 10, DockerMiB: 100 << 10, CacheMiB: 50 << 10,
+		Sources: map[string]string{},
+	}
+	for _, k := range Keys {
+		c.Sources[k] = SourceDefault
+	}
+	return c
+}
+
+// Keys in display order.
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache"}
+
+// UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
+func UserConfigPath() string {
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, ".config")
+	}
+	return filepath.Join(base, "msbx", "config.yaml")
+}
+
+// Load applies user config, then the workspace file, then flags (a File
+// filled from CLI flags; nil fields are "not given").
+func Load(h Host, workspace string, flags *File) (*Config, error) {
+	c := Defaults(h)
+	paths := []string{UserConfigPath()}
+	if workspace != "" {
+		paths = append(paths, filepath.Join(workspace, ".msbx.yaml"))
+	}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var f File
+		dec := yaml.NewDecoder(strings.NewReader(string(b)))
+		dec.KnownFields(true)
+		if err := dec.Decode(&f); err != nil && err.Error() != "EOF" {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		if err := c.apply(&f, p); err != nil {
+			return nil, err
+		}
+	}
+	if flags != nil {
+		if err := c.apply(flags, SourceFlag); err != nil {
+			return nil, err
+		}
+	}
+	if c.Runtime != "container" && c.Runtime != "host" {
+		return nil, fmt.Errorf("runtime: %q is not container or host (%s)", c.Runtime, c.Sources["runtime"])
+	}
+	if c.CPUs < 1 || c.CPUs > 64 {
+		return nil, fmt.Errorf("cpus: %d out of range 1-64 (%s)", c.CPUs, c.Sources["cpus"])
+	}
+	if c.MemoryMiB < 256 {
+		return nil, fmt.Errorf("memory: %d MiB is below 256 MiB (%s)", c.MemoryMiB, c.Sources["memory"])
+	}
+	return c, nil
+}
+
+func (c *Config) apply(f *File, src string) error {
+	if f.Runtime != nil {
+		c.Runtime, c.Sources["runtime"] = *f.Runtime, src
+	}
+	if f.CPUs != nil {
+		c.CPUs, c.Sources["cpus"] = *f.CPUs, src
+	}
+	if f.Memory != nil {
+		m, err := ParseMiB(*f.Memory)
+		if err != nil {
+			return fmt.Errorf("memory (%s): %w", src, err)
+		}
+		c.MemoryMiB, c.Sources["memory"] = m, src
+	}
+	if f.Image != nil {
+		c.Image, c.Sources["image"] = *f.Image, src
+	}
+	if f.Docker != nil {
+		c.Docker, c.Sources["docker"] = *f.Docker, src
+	}
+	if f.Ports != nil {
+		c.Ports, c.Sources["ports"] = f.Ports, src
+	}
+	if f.AutoForward != nil {
+		c.AutoForward, c.Sources["auto_forward"] = *f.AutoForward, src
+	}
+	if d := f.Disks; d != nil {
+		for _, x := range []struct {
+			v   *string
+			dst *int64
+			key string
+		}{{d.Upper, &c.UpperMiB, "disks.upper"}, {d.Docker, &c.DockerMiB, "disks.docker"}, {d.Cache, &c.CacheMiB, "disks.cache"}} {
+			if x.v == nil {
+				continue
+			}
+			m, err := ParseMiB(*x.v)
+			if err != nil {
+				return fmt.Errorf("%s (%s): %w", x.key, src, err)
+			}
+			*x.dst, c.Sources[x.key] = m, src
+		}
+	}
+	return nil
+}
+
+// Value renders one key.
+func (c *Config) Value(key string) string {
+	switch key {
+	case "runtime":
+		return c.Runtime
+	case "cpus":
+		return strconv.Itoa(c.CPUs)
+	case "memory":
+		return fmt.Sprintf("%d MiB", c.MemoryMiB)
+	case "image":
+		return c.Image
+	case "docker":
+		return strconv.FormatBool(c.Docker)
+	case "ports":
+		return "[" + strings.Join(c.Ports, ", ") + "]"
+	case "auto_forward":
+		return strconv.FormatBool(c.AutoForward)
+	case "disks.upper":
+		return FormatMiB(c.UpperMiB)
+	case "disks.docker":
+		return FormatMiB(c.DockerMiB)
+	case "disks.cache":
+		return FormatMiB(c.CacheMiB)
+	}
+	return ""
+}
+
+// ParseMiB accepts a plain number (MiB) or a size with K/M/G/T suffix
+// (binary units; "B" and "iB" optional): 4096, 512M, 4G, 50GiB.
+func ParseMiB(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, fmt.Errorf("empty size")
+	}
+	u := strings.ToUpper(s)
+	u = strings.TrimSuffix(strings.TrimSuffix(u, "B"), "I")
+	mult := float64(1)
+	switch {
+	case strings.HasSuffix(u, "K"):
+		mult, u = 1.0/1024, strings.TrimSuffix(u, "K")
+	case strings.HasSuffix(u, "M"):
+		u = strings.TrimSuffix(u, "M")
+	case strings.HasSuffix(u, "G"):
+		mult, u = 1024, strings.TrimSuffix(u, "G")
+	case strings.HasSuffix(u, "T"):
+		mult, u = 1024*1024, strings.TrimSuffix(u, "T")
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(u), 64)
+	if err != nil || f <= 0 {
+		return 0, fmt.Errorf("invalid size %q", s)
+	}
+	return int64(f * mult), nil
+}
+
+func FormatMiB(m int64) string {
+	if m >= 1024 && m%1024 == 0 {
+		return fmt.Sprintf("%d GiB", m/1024)
+	}
+	return fmt.Sprintf("%d MiB", m)
+}
+
+// Show returns "key = value (source)" lines.
+func (c *Config) Show() []string {
+	out := make([]string, 0, len(Keys))
+	for _, k := range Keys {
+		out = append(out, fmt.Sprintf("%-13s = %-20s (%s)", k, c.Value(k), c.Sources[k]))
+	}
+	return out
+}
+
+func memTotalMiB() int64 {
+	f, err := os.Open("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		if v, ok := strings.CutPrefix(sc.Text(), "MemTotal:"); ok {
+			kb, _ := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), "kB")), 10, 64)
+			return kb / 1024
+		}
+	}
+	return 0
+}
+
+// SortedKeys is a helper for tests.
+func SortedKeys(m map[string]string) []string {
+	k := make([]string, 0, len(m))
+	for x := range m {
+		k = append(k, x)
+	}
+	sort.Strings(k)
+	return k
+}

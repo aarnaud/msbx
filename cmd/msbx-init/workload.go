@@ -10,8 +10,6 @@ import (
 	"strings"
 	"syscall"
 
-	"golang.org/x/sys/unix"
-
 	"msbx/internal/proto"
 )
 
@@ -42,7 +40,7 @@ func runWorkload(cfg *proto.GuestConfig, host *hostConn) (int, error) {
 		console = os.Stdout
 	}
 	devnull, _ := os.Open("/dev/null")
-	pid, err := syscall.ForkExec(path, cfg.Cmd, &syscall.ProcAttr{
+	_, waitCh, err := reap.spawn(path, cfg.Cmd, &syscall.ProcAttr{
 		Dir:   dir,
 		Env:   env,
 		Files: []uintptr{devnull.Fd(), console.Fd(), console.Fd()},
@@ -55,26 +53,7 @@ func runWorkload(cfg *proto.GuestConfig, host *hostConn) (int, error) {
 		return 0, fmt.Errorf("exec %s: %w", path, err)
 	}
 	host.event(proto.EventWorkloadStarted)
-
-	for {
-		var ws unix.WaitStatus
-		wpid, err := unix.Wait4(-1, &ws, 0, nil)
-		if err == unix.EINTR {
-			continue
-		}
-		if err != nil {
-			return 0, err
-		}
-		if wpid != pid {
-			continue // reaped an orphan
-		}
-		switch {
-		case ws.Exited():
-			return ws.ExitStatus(), nil
-		case ws.Signaled():
-			return 128 + int(ws.Signal()), nil
-		}
-	}
+	return exitCode(<-waitCh), nil
 }
 
 // buildEnv: defaults, then the image/config env (later entries win), then

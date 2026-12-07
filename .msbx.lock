@@ -1,0 +1,4 @@
+# Written by msbx: image references pinned to the digest they first resolved to.
+# Commit this file; delete an entry to re-resolve it.
+images:
+    msbx-base: sha256:62ac3994e3aa1e0e851bbfac14a06b6e5366cd3c84b97357b575fa615f51b00f

@@ -33,6 +33,7 @@ const (
 	EventRootfsReady     = "rootfs-ready"
 	EventWorkloadStarted = "workload-started"
 	EventWorkloadExited  = "workload-exited"
+	EventAgentReady      = "agent-ready" // serve mode: session agent listening
 	EventError           = "error"
 )
 
@@ -52,7 +53,8 @@ type BootEvent struct {
 // init treats it as trusted, the guest never sends it.
 type GuestConfig struct {
 	// Mode "hello" powers off right after boot (boot test); "run" assembles the
-	// root filesystem and runs Cmd.
+	// root filesystem and runs Cmd; "serve" assembles it and runs the session
+	// agent until the host asks for a poweroff.
 	Mode     string `json:"mode"`
 	Hostname string `json:"hostname,omitempty"`
 
@@ -76,3 +78,21 @@ type GuestConfig struct {
 
 // WorkspaceTag is the virtiofs tag of the workspace share.
 const WorkspaceTag = "workspace"
+
+// Sockets the runner (supervisor) serves in the per-VM run dir.
+const (
+	SessionSocket = "session.sock" // relayed to the guest session agent
+	ControlSocket = "control.sock" // ControlRequest/ControlResponse, one JSON line each
+)
+
+// ControlRequest ops: status, stop, pause, resume.
+type ControlRequest struct {
+	Op string `json:"op"`
+}
+
+type ControlResponse struct {
+	OK        bool               `json:"ok"`
+	Error     string             `json:"error,omitempty"`
+	State     string             `json:"state,omitempty"` // CH vm.info state
+	TimingsMs map[string]float64 `json:"timings_ms,omitempty"`
+}

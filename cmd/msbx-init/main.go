@@ -34,6 +34,7 @@ func main() {
 	start := uptime()
 	logf("starting (uptime %.3fs)", start.Seconds())
 
+	go reap.run()
 	if err := mountEarly(); err != nil {
 		fatal(nil, "mounts: %v", err)
 	}
@@ -59,7 +60,7 @@ func main() {
 	case "hello":
 		logf("hello from msbx-init, powering off")
 		poweroff()
-	case "run":
+	case "run", "serve":
 	default:
 		fatal(host, "unknown mode %q", cfg.Mode)
 	}
@@ -75,6 +76,16 @@ func main() {
 	}
 	host.event(proto.EventRootfsReady)
 
+	if cfg.Mode == "serve" {
+		// Long-lived VM: the session agent runs the user's shells and
+		// commands; the VM stops on a host poweroff request.
+		if err := startAgent(cfg); err != nil {
+			fatal(host, "session agent: %v", err)
+		}
+		host.event(proto.EventAgentReady)
+		select {}
+	}
+
 	code, err := runWorkload(cfg, host)
 	if err != nil {
 		fatal(host, "workload: %v", err)
@@ -84,7 +95,7 @@ func main() {
 		stopAll()
 		poweroff()
 	}
-	reapForever()
+	select {}
 }
 
 // hostConn is the boot channel to the runner (vsock CID 2).
@@ -164,43 +175,43 @@ func kernelRelease() string {
 	return unix.ByteSliceToString(u.Release[:])
 }
 
-func reapForever() {
-	for {
-		var ws unix.WaitStatus
-		if _, err := unix.Wait4(-1, &ws, 0, nil); err == unix.ECHILD {
-			time.Sleep(time.Second)
-		}
+// stopAll terminates every other process (SIGTERM, then SIGKILL after a
+// grace period) so filesystems are quiet before power-off. Completion is
+// checked in /proc (user-space processes other than PID 1, zombies included
+// until the reaper collects them): kill(-1, 0) is useless here because kernel
+// threads make it succeed.
+func stopAll() {
+	t0 := time.Now()
+	_ = unix.Kill(-1, unix.SIGTERM)
+	if waitNoProcesses(3 * time.Second) {
+		logf("all processes exited after %s", time.Since(t0).Round(time.Millisecond))
+		return
 	}
+	logf("processes still running after %s, killing them: %s", time.Since(t0).Round(time.Millisecond), survivors())
+	_ = unix.Kill(-1, unix.SIGKILL)
+	waitNoProcesses(2 * time.Second)
 }
 
-// stopAll terminates every remaining process (SIGTERM, then SIGKILL after a
-// grace period) so filesystems are quiet before power-off.
-func stopAll() {
-	_ = unix.Kill(-1, unix.SIGTERM)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		var ws unix.WaitStatus
-		pid, err := unix.Wait4(-1, &ws, unix.WNOHANG, nil)
-		if err == unix.ECHILD {
-			return
-		}
-		if pid <= 0 {
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	_ = unix.Kill(-1, unix.SIGKILL)
+func waitNoProcesses(d time.Duration) bool {
+	deadline := time.Now().Add(d)
 	for {
-		if _, err := unix.Wait4(-1, nil, 0, nil); err == unix.ECHILD {
-			return
+		if survivors() == "" {
+			return true
 		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
 func poweroff() {
+	logf("syncing filesystems")
 	unix.Sync()
+	logf("power off")
 	_ = unix.Reboot(unix.LINUX_REBOOT_CMD_POWER_OFF)
 	// Reboot only returns on failure; PID 1 must never exit.
-	reapForever()
+	select {}
 }
 
 func logf(format string, a ...any) {
@@ -212,4 +223,25 @@ func fatal(h *hostConn, format string, a ...any) {
 	logf("FATAL: %s", msg)
 	h.send(proto.BootEvent{Event: proto.EventError, UptimeNanos: uptime().Nanoseconds(), Error: msg})
 	poweroff()
+}
+
+// survivors lists non-kernel processes other than PID 1 (diagnostics).
+func survivors() string {
+	ents, _ := os.ReadDir("/proc")
+	var out []string
+	for _, e := range ents {
+		pid := e.Name()
+		if pid == "1" || pid[0] < '0' || pid[0] > '9' {
+			continue
+		}
+		st, err := os.ReadFile("/proc/" + pid + "/stat")
+		if err != nil {
+			continue
+		}
+		f := strings.Fields(string(st))
+		if len(f) > 8 && f[3] != "2" && pid != "2" { // ppid 2: kernel thread
+			out = append(out, pid+":"+f[1]+":"+f[2])
+		}
+	}
+	return strings.Join(out, " ")
 }
