@@ -19,6 +19,7 @@ hostbase="${MSBX_HOST_DIR:-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/msbx-host}}"; hos
 
 mkdir -p "$ws" && git init -q "$ws"
 printf 'docker: true\ndisks:\n  docker: 10G\n' > "$ws/.msbx.yaml"
+trust_ws "$ws"
 cleanup() { (cd "$ws" 2>/dev/null && "$M" rm --purge --image "$image" >/dev/null 2>&1); "$M" rm --purge --id "${id:-000000000000}" >/dev/null 2>&1; rm -rf "$ws"; }
 trap cleanup EXIT
 cd "$ws"

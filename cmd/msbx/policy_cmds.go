@@ -186,9 +186,11 @@ func cmdApprove(ctx context.Context, args []string, approve bool) error {
 	rule := policy.Rule{Host: r.Host, Ports: []int{r.Port}}
 	switch {
 	case dur == access.DurPersistent:
+		was := e.settingsPending()
 		if err := appendAllow(e.ws, rule.String()); err != nil {
 			return fmt.Errorf("approved for this session, but writing .msbx.yaml failed: %w", err)
 		}
+		e.repinAfterWrite(was) // your decision: the new file stays approved
 		fmt.Printf("approved %s: %s, added to %s\n", r.ID, r.Target(), filepath.Join(e.ws, ".msbx.yaml"))
 	case *scope == "workspace":
 		if err := addWorkspaceGrant(e.vmDir, rule); err != nil {
@@ -330,9 +332,11 @@ func cmdPolicy(ctx context.Context, args []string) error {
 			return err
 		}
 		if *persist {
+			was := e.settingsPending()
 			if err := appendAllow(e.ws, r.String()); err != nil {
 				return err
 			}
+			e.repinAfterWrite(was)
 		}
 		fmt.Printf("allowed %s\n", r.String())
 		return nil
@@ -347,6 +351,8 @@ func cmdPolicy(ctx context.Context, args []string) error {
 		if !e.running(ctx) {
 			return errors.New("the workspace VM is not running (it reads the policy when it starts)")
 		}
+		// Unapproved edits of .msbx.yaml are not applied (msbx trust).
+		e.reviewTrust(ctx, true)
 		// The policy a start would compute now: preset, policy.allow,
 		// workspace-scoped approvals.
 		sp, err := effectiveSpec(e.cfg, e.vmDir)

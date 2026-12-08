@@ -82,3 +82,59 @@ func TestIdentityTrust(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsTrust(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ws := t.TempDir()
+	h := Host{CPUs: 4, MemMiB: 8192}
+	os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("cpus: 3\nmemory: 2G\ndocker: true\nports: [\"3000\"]\npolicy:\n  preset: open\n  allow: [evil.example]\n"), 0o644)
+	os.WriteFile(filepath.Join(ws, ".msbx.lock"), []byte("images:\n  msbx-base: sha256:aaaa\n"), 0o644)
+	c, err := Load(h, ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Preset != "balanced" || c.Docker || len(c.Ports) != 0 || len(c.Allow) != 0 || c.LockImages != nil {
+		t.Errorf("unapproved settings applied: %+v", c)
+	}
+	if c.CPUs != 3 || c.MemoryMiB != 2048 {
+		t.Errorf("cpus/memory are free: %d %d", c.CPUs, c.MemoryMiB)
+	}
+	if len(c.Pending) != 1 || !strings.Contains(c.Pending[0].Canon, "preset: open") || !strings.Contains(c.Pending[0].Canon, "msbx-base: sha256:aaaa") {
+		t.Fatalf("pending %+v", c.Pending)
+	}
+	c, _ = LoadTrusted(h, ws, nil, &Trust{SettingsPin: c.Pending[0].Hash})
+	if c.Preset != "open" || !c.Docker || c.LockImages["msbx-base"] != "sha256:aaaa" || len(c.Pending) != 0 {
+		t.Errorf("approved settings not applied: %+v", c)
+	}
+	c0, _ := Load(h, ws, nil)
+	pin := c0.Pending[0].Hash
+	os.WriteFile(filepath.Join(ws, ".msbx.lock"), []byte("images:\n  msbx-base: sha256:bbbb\n"), 0o644)
+	c, _ = LoadTrusted(h, ws, nil, &Trust{SettingsPin: pin})
+	if c.LockImages != nil || len(c.Pending) != 1 {
+		t.Errorf("an edited lock file is a new proposal: %+v", c.Pending)
+	}
+	// Invalid values are reported even when not applied; cpus/memory are capped.
+	for _, bad := range []string{"policy:\n  preset: wide\n", "cpus: 64\n", "memory: 7G\n"} {
+		os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte(bad), 0o644)
+		if _, err := Load(h, ws, nil); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestSettingsLastApproved(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ws := t.TempDir()
+	h := Host{CPUs: 4, MemMiB: 8192}
+	os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("policy:\n  preset: locked\nauto_forward: [3000-3099]\n"), 0o644)
+	c, _ := Load(h, ws, nil)
+	tr := &Trust{SettingsPin: c.Pending[0].Hash, SettingsApproved: c.Pending[0].Canon}
+	os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("policy:\n  preset: open\n"), 0o644)
+	c, err := LoadTrusted(h, ws, nil, tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Preset != "locked" || len(c.AutoForward) != 1 || !c.SettingsFromApproved || len(c.Pending) != 1 {
+		t.Errorf("an unapproved edit must keep the approved settings: preset %s auto %v", c.Preset, c.AutoForward)
+	}
+}

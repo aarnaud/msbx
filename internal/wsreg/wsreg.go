@@ -42,9 +42,10 @@ type Entry struct {
 	ConfigPin string `json:"config_pin,omitempty"` // identity keys
 	// ConfigApproved: canonical text of the approved identity: section,
 	// to show what changed since.
-	ConfigApproved string            `json:"config_approved,omitempty"`
-	SettingsPin    string            `json:"settings_pin,omitempty"`  // other sensitive keys
-	ImageDigests   map[string]string `json:"image_digests,omitempty"` // image ref -> pinned digest
+	ConfigApproved   string            `json:"config_approved,omitempty"`
+	SettingsPin      string            `json:"settings_pin,omitempty"`      // other sensitive keys
+	SettingsApproved string            `json:"settings_approved,omitempty"` // its canonical text (diffs)
+	ImageDigests     map[string]string `json:"image_digests,omitempty"`     // image ref -> pinned digest
 	// IdentityRevoked: `msbx identity revoke`: no new credentials.
 	IdentityRevoked bool `json:"identity_revoked,omitempty"`
 }

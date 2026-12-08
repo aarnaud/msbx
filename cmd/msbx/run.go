@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"msbx/internal/wsreg"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -313,7 +314,18 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 	hostUID, hostGID := hostIDs(info)
 	upper := filepath.Join(vmDir, "upper.ext4")
 	cwdNow, _ := os.Getwd()
-	runCfg, err := config.Load(config.DetectHost(), firstNonEmpty(ws, cwdNow), nil)
+	// A registered workspace's approved settings apply (msbx trust); an
+	// unregistered directory's sensitive settings do not.
+	runWS := firstNonEmpty(ws, cwdNow)
+	var runTrust *config.Trust
+	if reg, err := wsreg.Load(st.DataDir); err == nil {
+		if real, err := filepath.EvalSymlinks(runWS); err == nil {
+			if ent := reg.Lookup(real); ent != nil {
+				runTrust = trustFor(ent)
+			}
+		}
+	}
+	runCfg, err := config.LoadTrusted(config.DetectHost(), runWS, nil, runTrust)
 	if err != nil {
 		return 1, err
 	}

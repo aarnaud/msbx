@@ -71,12 +71,12 @@ type Home struct {
 }
 
 type DiskFile struct {
-	Upper  *string `yaml:"upper"`
-	Docker *string `yaml:"docker"`
-	Cache  *string `yaml:"cache"`
+	Upper  *string `yaml:"upper,omitempty"`
+	Docker *string `yaml:"docker,omitempty"`
+	Cache  *string `yaml:"cache,omitempty"`
 	// HostFreeFloor: refuse to start, and pause a running VM, when the
 	// filesystem holding the disks has less free space than this.
-	HostFreeFloor *string `yaml:"host_free_floor"`
+	HostFreeFloor *string `yaml:"host_free_floor,omitempty"`
 }
 
 // Config is the effective configuration.
@@ -101,6 +101,12 @@ type Config struct {
 	SSH         bool
 	SSHKeys     []string
 	Identity    Identity
+	// LockImages: the image pins of .msbx.lock, set only when approved
+	// (the host registry's own pins take precedence).
+	LockImages map[string]string
+	// SettingsFromApproved: the workspace file changed since its approval;
+	// the approved version of its sensitive settings applies.
+	SettingsFromApproved bool
 
 	// Pending: sections of the workspace file that were NOT applied because
 	// the user has not approved their current content (msbx trust).
@@ -184,11 +190,19 @@ type Trust struct {
 	HostWorkspaceFile string
 	// IdentityPin: hash of the approved identity: section.
 	IdentityPin string
+	// SettingsPin: hash of the approved other sensitive settings (policy,
+	// registries, ports, auto_forward, runtime, image, disks, docker, and
+	// the image pins proposed by .msbx.lock).
+	SettingsPin string
+	// SettingsApproved: the canonical text of what was approved; while the
+	// file differs, that version applies (an edit must never widen access
+	// by falling back to the defaults).
+	SettingsApproved string
 }
 
 // Pending is a section of the workspace file left out until approved.
 type Pending struct {
-	Kind  string // "identity"
+	Kind  string // "identity" or "settings"
 	File  string
 	Canon string // its canonical text
 	Hash  string
@@ -219,6 +233,14 @@ func LoadTrusted(h Host, workspace string, flags *File, t *Trust) (*Config, erro
 	// identity: workspace file (if approved) < user config < host workspace file
 	var idWS, idHost *IdentityFile
 	idSrc := []string{}
+	var lockImages map[string]string
+	if workspace != "" {
+		l, err := lockfile.Read(workspace)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", lockfile.Name, err)
+		}
+		lockImages = l.Images
+	}
 	for _, p := range paths {
 		var b []byte
 		var err error
@@ -226,6 +248,9 @@ func LoadTrusted(h Host, workspace string, flags *File, t *Trust) (*Config, erro
 			b, err = lockfile.ReadNoFollow(p) // written by the guest: never through a symlink
 		} else {
 			b, err = os.ReadFile(p)
+		}
+		if os.IsNotExist(err) && p == wsFile {
+			b, err = nil, nil
 		}
 		if os.IsNotExist(err) {
 			continue
@@ -266,6 +291,11 @@ func LoadTrusted(h Host, workspace string, flags *File, t *Trust) (*Config, erro
 		}
 		if f.Home != nil && p != UserConfigPath() && p != t.HostWorkspaceFile {
 			return nil, fmt.Errorf("%s: home: is only accepted in %s (a repository must not choose which host files enter a VM)", p, UserConfigPath())
+		}
+		if p == wsFile {
+			if err := c.gateSettings(h, &f, p, lockImages, t.SettingsPin, t.SettingsApproved); err != nil {
+				return nil, err
+			}
 		}
 		if err := c.apply(&f, p); err != nil {
 			return nil, err
@@ -616,27 +646,27 @@ func ParseRange(s string) (int, int, error) {
 
 // PolicyFile is the `policy:` section.
 type PolicyFile struct {
-	Preset     *string  `yaml:"preset"`      // locked, balanced, open
-	Allow      []string `yaml:"allow"`       // extra rules: host, *.host, host:port, cidr:port
-	DNSRefusal *string  `yaml:"dns_refusal"` // refused (default) or nxdomain
+	Preset     *string  `yaml:"preset,omitempty"`      // locked, balanced, open
+	Allow      []string `yaml:"allow,omitempty"`       // extra rules: host, *.host, host:port, cidr:port
+	DNSRefusal *string  `yaml:"dns_refusal,omitempty"` // refused (default) or nxdomain
 }
 
 // RegistriesFile is the `registries:` section.
 type RegistriesFile struct {
-	Enabled  *bool              `yaml:"enabled"`
-	Cooldown *CooldownFile      `yaml:"cooldown"`
-	Cache    *RegistryCacheFile `yaml:"cache"`
+	Enabled  *bool              `yaml:"enabled,omitempty"`
+	Cooldown *CooldownFile      `yaml:"cooldown,omitempty"`
+	Cache    *RegistryCacheFile `yaml:"cache,omitempty"`
 }
 
 type CooldownFile struct {
-	Default    *string           `yaml:"default"`
-	Ecosystems map[string]string `yaml:"ecosystems"`
-	Packages   map[string]string `yaml:"packages"` // PURL -> duration ("0" exempts)
+	Default    *string           `yaml:"default,omitempty"`
+	Ecosystems map[string]string `yaml:"ecosystems,omitempty"`
+	Packages   map[string]string `yaml:"packages,omitempty"` // PURL -> duration ("0" exempts)
 }
 
 type RegistryCacheFile struct {
-	MaxSize *string `yaml:"max_size"`
-	MaxAge  *string `yaml:"max_age"`
+	MaxSize *string `yaml:"max_size,omitempty"`
+	MaxAge  *string `yaml:"max_age,omitempty"`
 }
 
 // Registries is the effective registry-front configuration.
@@ -732,3 +762,78 @@ func humanDur(d string) string {
 var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 var sshKeyRe = regexp.MustCompile(`^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) [A-Za-z0-9+/]+=*( [^\n]*)?$`)
+
+// settingsSection is the sensitive part of a workspace file besides
+// identity: (Trust.SettingsPin), as hashed and shown in diffs.
+type settingsSection struct {
+	Runtime     *string           `yaml:"runtime,omitempty"`
+	Image       *string           `yaml:"image,omitempty"`
+	Docker      *bool             `yaml:"docker,omitempty"`
+	Ports       []string          `yaml:"ports,omitempty"`
+	AutoForward []string          `yaml:"auto_forward,omitempty"`
+	Disks       *DiskFile         `yaml:"disks,omitempty"`
+	Policy      *PolicyFile       `yaml:"policy,omitempty"`
+	Registries  *RegistriesFile   `yaml:"registries,omitempty"`
+	LockImages  map[string]string `yaml:"lock_images,omitempty"` // proposed by .msbx.lock
+}
+
+// CanonicalSettings: the stable text of a workspace file's sensitive
+// settings plus its lock file's image pins ("" when there are none).
+func canonicalSettings(f *File, lockImages map[string]string) string {
+	sec := settingsSection{Runtime: f.Runtime, Image: f.Image, Docker: f.Docker, Ports: f.Ports,
+		Disks: f.Disks, Policy: f.Policy, Registries: f.Registries, LockImages: lockImages}
+	if f.AutoForward != nil {
+		sec.AutoForward = f.AutoForward.Ranges
+		if sec.AutoForward == nil {
+			sec.AutoForward = []string{}
+		}
+	}
+	if len(lockImages) == 0 {
+		sec.LockImages = nil
+	}
+	b, err := yaml.Marshal(sec)
+	if err != nil || strings.TrimSpace(string(b)) == "{}" {
+		return ""
+	}
+	return string(b)
+}
+
+// gateSettings: the workspace file's sensitive settings are validated
+// always, applied only when approved; cpus and memory stay free within
+// the host's capacity.
+func (c *Config) gateSettings(h Host, f *File, src string, lockImages map[string]string, pin, approvedCanon string) error {
+	if f.CPUs != nil && h.CPUs > 0 && *f.CPUs > h.CPUs {
+		return fmt.Errorf("cpus (%s): %d is more than this host's %d CPUs", src, *f.CPUs, h.CPUs)
+	}
+	if f.Memory != nil && h.MemMiB > 0 {
+		if m, err := ParseMiB(*f.Memory); err == nil && m > h.MemMiB*3/4 {
+			return fmt.Errorf("memory (%s): %s is more than 3/4 of this host's RAM", src, *f.Memory)
+		}
+	}
+	canon := canonicalSettings(f, lockImages)
+	if Hash(canon) == pin {
+		c.LockImages = lockImages
+		return nil
+	}
+	// Validate everything (errors are reported either way), apply nothing.
+	scratch := Defaults(h)
+	if err := scratch.apply(f, src); err != nil {
+		return err
+	}
+	c.Pending = append(c.Pending, Pending{Kind: "settings", File: src, Canon: canon, Hash: Hash(canon)})
+	f.Runtime, f.Image, f.Docker, f.Ports, f.AutoForward, f.Disks, f.Policy, f.Registries = nil, nil, nil, nil, nil, nil, nil, nil
+	// The last approved version applies instead (an edit, even one that
+	// breaks the file, never falls back to wider defaults).
+	if approvedCanon != "" && Hash(approvedCanon) == pin {
+		var sec settingsSection
+		if err := yaml.Unmarshal([]byte(approvedCanon), &sec); err == nil {
+			f.Runtime, f.Image, f.Docker, f.Ports, f.Disks, f.Policy, f.Registries = sec.Runtime, sec.Image, sec.Docker, sec.Ports, sec.Disks, sec.Policy, sec.Registries
+			if sec.AutoForward != nil {
+				f.AutoForward = &AutoForward{Ranges: sec.AutoForward}
+			}
+			c.LockImages = sec.LockImages
+			c.SettingsFromApproved = true
+		}
+	}
+	return nil
+}

@@ -7,6 +7,7 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$root/test/lib.sh"
 M="${MSBX:-$root/bin/msbx}"
 image="${IMAGE:-msbx-test-tools}"
 ws="$(dirname "$root")/msbx-reg-test.$$"
@@ -24,6 +25,7 @@ registries:
     ecosystems: {go: 7d, cargo: 7d}
 EOF
 cp "$ws/.msbx.yaml" "$ws2/.msbx.yaml"
+trust_ws "$ws"; trust_ws "$ws2"
 cleanup() { for d in "$ws" "$ws2"; do (cd "$d" && "$M" rm --image "$image" >/dev/null 2>&1); rm -rf "$d"; done; }
 trap cleanup EXIT
 cd "$ws"

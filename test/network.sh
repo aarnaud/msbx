@@ -19,6 +19,7 @@ check() { local n="$1"; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
 mkdir -p "$ws" && git init -q "$ws"
 tool nettest "$ws/nettest" || exit 1
 printf 'policy:\n  preset: locked\n  allow: [%s, "203.0.113.0/24:22", "10.0.0.0/8:80"]\n' "$allowed" > "$ws/.msbx.yaml"
+trust_ws "$ws"
 cleanup() { (cd "$ws" && "$M" rm --image "$image" >/dev/null 2>&1); rm -rf "$ws"; }
 trap cleanup EXIT
 cd "$ws"

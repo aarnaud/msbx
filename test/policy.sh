@@ -18,6 +18,7 @@ check() { local n="$1"; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
 mkdir -p "$ws" && git init -q "$ws"
 tool nettest "$ws/nettest" || exit 1
 printf '# test workspace\npolicy:\n  preset: locked\n' > "$ws/.msbx.yaml"
+trust_ws "$ws"
 cleanup() { (cd "$ws" && "$M" rm --image "$image" >/dev/null 2>&1); rm -rf "$ws"; }
 trap cleanup EXIT
 cd "$ws"
@@ -104,20 +105,20 @@ reach2() { G ./nettest https "https://$H2/" | grep -q '"ok":true'; }
 boot=$(G cat /proc/sys/kernel/random/boot_id)
 if ! curl -s -o /dev/null --max-time 5 "https://$H2/"; then
 	echo "SKIP  policy reload ($H2 not reachable from this machine)"
-	sed -i 's/preset: locked/preset: balanced/' .msbx.yaml; X policy reload >/dev/null
+	sed -i 's/preset: locked/preset: balanced/' .msbx.yaml; trust_ws; X policy reload >/dev/null
 else
 	if reach2; then bad "locked: $H2 denied"; else ok "locked: $H2 denied"; fi
-	sed -i 's/preset: locked/preset: balanced/' .msbx.yaml
+	sed -i 's/preset: locked/preset: balanced/' .msbx.yaml; trust_ws
 	out=$(X policy reload 2>&1)
 	check "policy reload locked -> balanced lists +$H2 ($(grep -c '^  + ' <<<"$out") added)" grep -q "^  + $H2:443 (preset:balanced)" <<<"$out"
 	check "...$H2 reachable at once, guest sees it in msbxctl policy" bash -c "$(declare -f G reach2); M='$M' image='$image' H2='$H2'; reach2 && G msbxctl policy | grep -q '$H2:443'"
-	sed -i 's/preset: balanced/preset: locked/' .msbx.yaml
+	sed -i 's/preset: balanced/preset: locked/' .msbx.yaml; trust_ws
 	out=$(X policy reload 2>&1)
 	check "policy reload balanced -> locked lists -$H2" grep -q "^  - $H2:443 (preset:balanced)" <<<"$out"
 	if reach2; then bad "...$H2 denied again"; else ok "...$H2 denied again"; fi
 	out=$(X policy show)
 	check "...host grants and approvals kept across reloads" bash -c "grep -q '\*.githubusercontent.com:443 *host' <<<\"\$1\" && grep -q 'approved:' <<<\"\$1\"" _ "$out"
-	sed -i 's/preset: locked/preset: balanced/' .msbx.yaml
+	sed -i 's/preset: locked/preset: balanced/' .msbx.yaml; trust_ws
 	X policy reload >/dev/null
 	check "...no restart (same boot id)" test "$(G cat /proc/sys/kernel/random/boot_id)" = "$boot"
 fi

@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 
 	"msbx/internal/dockerrt"
+	"msbx/internal/lockfile"
 	"msbx/internal/workspace"
 	"msbx/internal/wsreg"
 )
@@ -121,7 +122,7 @@ func lastVMID(vmDir string) string {
 
 // cmdWorkspace: msbx workspace ls | rename NAME | rebind ID PATH | forget ID
 func cmdWorkspace(ctx context.Context, args []string) error {
-	usage := errors.New("usage: msbx workspace ls | rename NAME [--workspace DIR] | rebind WORKSPACE_ID NEW_PATH [--yes] | forget WORKSPACE_ID [--yes] | prune [--yes]")
+	usage := errors.New("usage: msbx workspace ls | rename NAME [--workspace DIR] | rebind WORKSPACE_ID NEW_PATH [--yes] | forget WORKSPACE_ID [--yes] | prune [--yes] | unpin IMAGE_REF")
 	if len(args) == 0 {
 		return usage
 	}
@@ -174,6 +175,32 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Printf("workspace %s renamed %s -> %s (the guest hostname changes at the next start)\n", e.Short(), old, n)
+		return nil
+	case "unpin":
+		cf, fs := parseWS("workspace unpin", nil)
+		_ = fs.Parse(reorder(args[1:]))
+		if fs.NArg() != 1 {
+			return usage
+		}
+		ws, err := resolveWS(cf)
+		if err != nil {
+			return err
+		}
+		reg, err := wsreg.Open(dd)
+		if err != nil {
+			return err
+		}
+		defer reg.Close()
+		e := reg.Lookup(ws)
+		if e == nil {
+			return fmt.Errorf("%s is not registered", ws)
+		}
+		ref := fs.Arg(0)
+		delete(e.ImageDigests, ref)
+		if err := reg.Save(); err != nil {
+			return err
+		}
+		fmt.Printf("%s unpinned for workspace %s: resolved again at the next start (delete its line in %s too if the repository pins it)\n", ref, e.Short(), lockfile.Name)
 		return nil
 	case "prune":
 		fs := newFlagSet("workspace prune")

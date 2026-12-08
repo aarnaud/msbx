@@ -32,7 +32,7 @@ func TestPrecedence(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(cfgHome, "msbx", "config.yaml"), []byte("cpus: 2\nmemory: 2G\nimage: user-img\n"), 0o644))
 	must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("image: ws-img\nports: [3000, \"8080:3000\"]\ndisks:\n  upper: 10G\n"), 0o644))
 	cpus := 3
-	c, err := Load(Host{CPUs: 16, MemMiB: 65536}, ws, &File{CPUs: &cpus})
+	c, err := loadApproved(t, Host{CPUs: 16, MemMiB: 65536}, ws, &File{CPUs: &cpus})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestAutoForward(t *testing.T) {
 	} {
 		ws := t.TempDir()
 		must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte(body), 0o644))
-		c, err := Load(Host{CPUs: 4, MemMiB: 8192}, ws, nil)
+		c, err := loadApproved(t, Host{CPUs: 4, MemMiB: 8192}, ws, nil)
 		if err != nil || c.Value("auto_forward") != want {
 			t.Errorf("%q: %v %v", body, c, err)
 		}
@@ -98,7 +98,7 @@ func TestAutoForward(t *testing.T) {
 	for _, body := range []string{"auto_forward: true\n", "auto_forward: [9000-80]\n", "auto_forward: [x]\n"} {
 		ws := t.TempDir()
 		must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte(body), 0o644))
-		if _, err := Load(Host{CPUs: 4, MemMiB: 8192}, ws, nil); err == nil {
+		if _, err := loadApproved(t, Host{CPUs: 4, MemMiB: 8192}, ws, nil); err == nil {
 			t.Errorf("%q accepted", body)
 		}
 	}
@@ -108,7 +108,7 @@ func TestRegistries(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	ws := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("registries:\n  cooldown:\n    packages:\n      pkg:npm/lodash: \"0\"\n    ecosystems:\n      pypi: 5d\n"), 0o644))
-	c, err := Load(Host{CPUs: 4, MemMiB: 8192}, ws, nil)
+	c, err := loadApproved(t, Host{CPUs: 4, MemMiB: 8192}, ws, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestRegistries(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	must(t, os.WriteFile(filepath.Join(ws, ".msbx.yaml"), []byte("registries:\n  cooldown:\n    packages:\n      lodash: 0\n"), 0o644))
-	if _, err := Load(Host{CPUs: 4, MemMiB: 8192}, ws, nil); err == nil {
+	if _, err := loadApproved(t, Host{CPUs: 4, MemMiB: 8192}, ws, nil); err == nil {
 		t.Fatal("non-PURL package key accepted")
 	}
 }
@@ -203,4 +203,21 @@ func TestExampleConfig(t *testing.T) {
 			t.Errorf("%s: example %q, default %q", k, got.Value(k), def.Value(k))
 		}
 	}
+}
+
+// loadApproved loads as if the user had approved the workspace file's
+// sensitive settings (msbx trust).
+func loadApproved(t *testing.T, h Host, ws string, flags *File) (*Config, error) {
+	t.Helper()
+	c, err := Load(h, ws, flags)
+	if err != nil {
+		return nil, err
+	}
+	tr := &Trust{}
+	for _, p := range c.Pending {
+		if p.Kind == "settings" {
+			tr.SettingsPin = p.Hash
+		}
+	}
+	return LoadTrusted(h, ws, flags, tr)
 }

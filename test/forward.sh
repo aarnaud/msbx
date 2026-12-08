@@ -90,6 +90,7 @@ check "host daemon dir is not mounted in the runner" bash -c "! grep -q 'msbx-ho
 
 # 10. Auto-forward (opt-in range) from .msbx.yaml.
 printf 'auto_forward: [3100-3199]\n' > .msbx.yaml
+trust_ws
 X exec -T -- true >/dev/null   # exec does not re-apply on a running VM ...
 X shell </dev/null >/dev/null 2>&1 & sleep 1; kill $! 2>/dev/null   # ... attach does
 serve 3150

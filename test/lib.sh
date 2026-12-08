@@ -60,3 +60,7 @@ tool() {
 	if command -v "${GO:-go}" >/dev/null; then CGO_ENABLED=0 "${GO:-go}" build -C "$root" -o "$2" "./test/tools/$1"
 	else cp "$root/test/tools/bin/$1" "$2"; fi
 }
+
+# trust_ws [DIR]: approve the workspace file's sensitive settings, as the
+# user would after reviewing them (msbx trust; v4 config trust).
+trust_ws() { "${M:-${msbx:-msbx}}" trust --yes ${1:+--workspace "$1"} >/dev/null 2>&1; }

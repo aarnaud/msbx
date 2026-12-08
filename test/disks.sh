@@ -6,6 +6,7 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$root/test/lib.sh"
 M="${MSBX:-$root/bin/msbx}"
 image="${IMAGE:-msbx-test-tools}"
 data="${MSBX_DATA_DIR:?set MSBX_DATA_DIR}"
@@ -90,6 +91,7 @@ check "after the reset the VM starts again" bash -c "$(declare -f G); M='$M' ima
 # --- 8. Docker disk ----------------------------------------------------------
 "$M" rm --image "$image" >/dev/null 2>&1
 printf 'docker: true\ndisks:\n  docker: 20G\n' > .msbx.yaml
+trust_ws
 out=$(G 'mount | grep " /var/lib/docker "; df -BG --output=size /var/lib/docker | tail -1')
 check "docker: true gives /var/lib/docker on its own ext4 ($(tail -1 <<<"$out" | tr -d ' '))" grep -q '/var/lib/docker type ext4' <<<"$out"
 check "docker disk is a sparse file in the VM dir" test -e "$dockerd"
@@ -105,6 +107,7 @@ check "disk ls lists this VM's upper and cache disks with sizes" bash -c "grep -
 # --- 10. Host free-space floor ---------------------------------------------------
 "$M" rm --image "$image" >/dev/null 2>&1
 printf 'disks:\n  host_free_floor: 100T\n' > .msbx.yaml
+trust_ws
 out=$("$M" exec --image "$image" -T -- true 2>&1)
 check "start refused below the floor ($(cut -c1-90 <<<"$out"))" grep -q 'below disks.host_free_floor' <<<"$out"
 # Pause/resume: park a ballast, set the floor just below the remaining free
@@ -117,6 +120,7 @@ else
 	f1=$(free_mib)
 	floor=$((f1 - 200))
 	printf 'disks:\n  host_free_floor: %dM\n' "$floor" > .msbx.yaml
+	trust_ws
 	G true >/dev/null
 	"$M" exec --image "$image" -T -- sh -c 'for i in $(seq 40); do head -c 10M /dev/urandom >> $CARGO_TARGET_DIR/fill; sync; done; echo written' > "$ws/.fill.out" 2>&1 &
 	wpid=$!

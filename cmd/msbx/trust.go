@@ -22,6 +22,8 @@ func trustFor(ent *wsreg.Entry) *config.Trust {
 	return &config.Trust{
 		HostWorkspaceFile: config.HostWorkspacePath(ent.ID),
 		IdentityPin:       ent.ConfigPin,
+		SettingsPin:       ent.SettingsPin,
+		SettingsApproved:  ent.SettingsApproved,
 	}
 }
 
@@ -30,18 +32,21 @@ func approved(ent *wsreg.Entry, kind string) string {
 	if kind == "identity" {
 		return ent.ConfigApproved
 	}
-	return ""
+	return ent.SettingsApproved
 }
 
 func pin(ent *wsreg.Entry, p config.Pending) {
 	if p.Kind == "identity" {
 		ent.ConfigPin, ent.ConfigApproved = p.Hash, p.Canon
+	} else {
+		ent.SettingsPin, ent.SettingsApproved = p.Hash, p.Canon
 	}
 }
 
 func describePending(ent *wsreg.Entry, p config.Pending) string {
 	var b strings.Builder
-	what := map[string]string{"identity": "identity settings (cloud credentials)"}[p.Kind]
+	what := map[string]string{"identity": "identity settings (cloud credentials)",
+		"settings": "sensitive settings (network policy, registries, ports, runtime, image, disks, docker; .msbx.lock image pins)"}[p.Kind]
 	fmt.Fprintf(&b, "%s in %s are not approved for workspace %s (%s)", what, p.File, ent.Short(), ent.Name)
 	if old := approved(ent, p.Kind); old != "" {
 		b.WriteString("; they changed since you approved them:\n")
@@ -81,7 +86,47 @@ func pendingConsequence(ps []config.Pending) string {
 			return "identity stays disabled until approved"
 		}
 	}
-	return "they are not applied until approved"
+	return "the changes are not applied until approved (the last approved version applies meanwhile, else your host config and the defaults)"
+}
+
+// repinAfterWrite: msbx itself just rewrote .msbx.yaml or .msbx.lock (a
+// persistent approval, an image pin) on the user's behalf. If the settings
+// were approved before the write, the new content is approved too; if
+// something else was pending already, it stays pending.
+func (e *vmEnv) repinAfterWrite(wasPending bool) {
+	if wasPending {
+		return
+	}
+	cfg, err := config.LoadTrusted(config.DetectHost(), e.ws, e.flags, trustFor(e.ent))
+	if err != nil {
+		return
+	}
+	var ps []config.Pending
+	for _, p := range cfg.Pending {
+		if p.Kind == "settings" {
+			ps = append(ps, p)
+		}
+	}
+	if len(ps) == 0 {
+		return
+	}
+	saved := e.cfg.Pending
+	e.cfg.Pending = ps
+	if err := e.approvePending(); err != nil {
+		fmt.Fprintf(os.Stderr, "msbx: %v\n", err)
+		e.cfg.Pending = saved
+	}
+}
+
+// settingsPending: whether the workspace's sensitive settings wait for an
+// approval.
+func (e *vmEnv) settingsPending() bool {
+	for _, p := range e.cfg.Pending {
+		if p.Kind == "settings" {
+			return true
+		}
+	}
+	return false
 }
 
 // approvePending pins every pending section and reloads the config.

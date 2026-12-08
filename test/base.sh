@@ -3,6 +3,7 @@
 # environment.   test/base.sh   (builds nothing: run `msbx build-base` first)
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$root/test/lib.sh"
 M="${MSBX:-$root/bin/msbx}"
 image="${IMAGE_BASE:-msbx-base}"
 ws="$(dirname "$root")/msbx-base-test.$$"
@@ -34,6 +35,7 @@ check "npm install through the registry front" grep -q NPM-OK <<<"$out"
 if G 'command -v dockerd' | grep -q dockerd; then
 	"$M" rm --image "$image" >/dev/null 2>&1
 	printf 'docker: true\ndisks:\n  docker: 10G\n' > .msbx.yaml
+	trust_ws
 	# The VM's console (dockerd logs there), shown when a docker check fails.
 	vm="msbx-$("$M" config show | awk '/^dir key/{print $4}')"
 	dbg() { echo "    | guest:"; sed 's/^/    |   /' <<<"$out" | tail -25; echo "    | console ($vm):"; docker logs "$vm" 2>&1 | grep -v 'cloud-hypervisor:\|msbx-netd: denied' | tail -40 | sed 's/^/    |   /'; }

@@ -16,7 +16,8 @@ data="${MSBX_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/msbx}"
 pass=0; fail=0
 ok()  { echo "PASS  $*"; pass=$((pass+1)); }
 bad() { echo "FAIL  $*"; fail=$((fail+1)); }
-check() { local n="$1"; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
+# Output under test reaches nested shells as data ($OUT), never as code.
+check() { local n="$1"; shift; if OUT="${out-}" "$@"; then ok "$n"; else bad "$n"; fi; }
 
 a="$base/one/proj"; b="$base/two/proj"; legacy_ws="$base/old"
 mkdir -p "$a" "$b" "$legacy_ws"
@@ -42,9 +43,9 @@ check "workspace_id is stable across commands" test "$(wsid "$a")" = "$ia"
 check "registry file is 0600" test "$(stat -c %a "$data/workspaces.json")" = 600
 check "the registry never stores a name in a claim-like way: path only as the key" grep -q "\"$a\"" "$data/workspaces.json"
 out=$("$M" exec --target proj --image "$image" -T -- true 2>&1)
-check "an ambiguous name fails and lists the candidates" bash -c "grep -q 'matches 2 workspaces' <<<'$out' && grep -q '${ia:0:12}' <<<'$out' && grep -q '${ib:0:12}' <<<'$out'"
+check "an ambiguous name fails and lists the candidates" bash -c "grep -q 'matches 2 workspaces' <<<\"\$OUT\" && grep -q '${ia:0:12}' <<<\"\$OUT\" && grep -q '${ib:0:12}' <<<\"\$OUT\""
 out=$("$M" workspace ls)
-check "workspace ls shows both (name + short id)" bash -c "grep -q 'proj *${ia:0:12}' <<<'$out' && grep -q 'proj *${ib:0:12}' <<<'$out'"
+check "workspace ls shows both (name + short id)" bash -c "grep -q 'proj *${ia:0:12}' <<<\"\$OUT\" && grep -q 'proj *${ib:0:12}' <<<\"\$OUT\""
 
 # --- Names in the guest ---------------------------------------------------------------------
 "$M" workspace rename --workspace "$a" "Front End" >/dev/null
@@ -52,10 +53,10 @@ out=$(G "$a" 'hostname; echo "$MSBX_NAME $MSBX_WORKSPACE_ID $MSBX_VM_ID"; msbxct
 vm1=$(awk 'NR==2{print $3}' <<<"$out")
 check "guest hostname is the name (front-end)" grep -qx front-end <<<"$out"
 check "MSBX_NAME / MSBX_WORKSPACE_ID / MSBX_VM_ID" grep -qx "front-end $ia [0-9a-f]\{12\}" <<<"$out"
-check "msbxctl whoami: name, workspace_id, vm_id" bash -c "grep -q '^name  *front-end' <<<'$out' && grep -q '^workspace_id  *$ia' <<<'$out' && grep -q '^vm_id  *$vm1' <<<'$out'"
+check "msbxctl whoami: name, workspace_id, vm_id" bash -c "grep -q '^name  *front-end' <<<\"\$OUT\" && grep -q '^workspace_id  *$ia' <<<\"\$OUT\" && grep -q '^vm_id  *$vm1' <<<\"\$OUT\""
 check "prompt prefix [msbx:front-end]" grep -q 'PS1=\[msbx:front-end\]' <<<"$out"
 out=$("$M" whoami --workspace "$a")
-check "msbx whoami: name, workspace_id, vm_id, runtime, policy" bash -c "grep -q '^name  *front-end' <<<'$out' && grep -q '^workspace_id  *$ia' <<<'$out' && grep -q '^vm_id  *$vm1' <<<'$out' && grep -q '^policy' <<<'$out'"
+check "msbx whoami: name, workspace_id, vm_id, runtime, policy" bash -c "grep -q '^name  *front-end' <<<\"\$OUT\" && grep -q '^workspace_id  *$ia' <<<\"\$OUT\" && grep -q '^vm_id  *$vm1' <<<\"\$OUT\" && grep -q '^policy' <<<\"\$OUT\""
 out=$("$M" ls)
 check "msbx ls: name + short workspace_id + vm_id" grep -q "front-end *${ia:0:12} *$vm1" <<<"$out"
 out=$(G "$a" true; "$M" exec --target front-end --image "$image" -T -- sh -c 'echo $MSBX_WORKSPACE_ID' 2>&1 | grep -v '^msbx: ')
@@ -75,7 +76,7 @@ check "audit lines carry workspace_id and name" bash -c "grep -q '\"workspace_id
 printf 'name: evil\n' > "$a/.msbx.yaml"
 "$M" stop --workspace "$a" >/dev/null 2>&1
 out=$(G "$a" 'echo $MSBX_NAME; hostname')
-check "name: in .msbx.yaml is ignored once registered" bash -c "[ \"\$(head -1 <<<'$out')\" = front-end ] && ! grep -q evil <<<'$out'"
+check "name: in .msbx.yaml is ignored once registered" bash -c "[ \"\$(head -1 <<<\"\$OUT\")\" = front-end ] && ! grep -q evil <<<\"\$OUT\""
 out=$("$M" doctor 2>&1)
 check "doctor reports the name drift" grep -q 'name: "evil" .* is ignored' <<<"$out"
 rm -f "$a/.msbx.yaml"
@@ -93,7 +94,7 @@ check "a moved directory gets a new workspace_id" bash -c "[ -n '$im' ] && [ '$i
 out=$("$M" workspace rebind "$ib" "$base/moved" --yes 2>&1)
 check "workspace rebind ($out)" test "$(wsid "$base/moved")" = "$ib"
 out=$(G "$base/moved" 'cat /var/tmp/marker; echo $MSBX_WORKSPACE_ID')
-check "after rebind the disks follow (upper-disk file kept, same workspace_id)" bash -c "grep -qx kept <<<'$out' && grep -qx '$ib' <<<'$out'"
+check "after rebind the disks follow (upper-disk file kept, same workspace_id)" bash -c "grep -qx kept <<<\"\$OUT\" && grep -qx '$ib' <<<\"\$OUT\""
 "$M" rm --purge --workspace "$base/moved" >/dev/null 2>&1
 
 # --- Migration of a v3 workspace -------------------------------------------------------------

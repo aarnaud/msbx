@@ -237,26 +237,36 @@ func (e *vmEnv) ensure(ctx context.Context) (started bool, err error) {
 	return true, e.start(ctx)
 }
 
+// resolveImage: the image of this VM, pinned to a digest. The host
+// registry holds the authoritative pins (keyed by workspace_id); a
+// workspace .msbx.lock is only a proposal, used once the user approved it
+// (msbx trust: it is part of the workspace's sensitive settings). New pins
+// go to both: the registry, and the lock file for the people who share
+// the repository.
 func (e *vmEnv) resolveImage(ctx context.Context) (*dockerrt.ImageInfo, error) {
 	ref := e.cfg.Image
 	if lockfile.Pinned(ref) {
 		return e.store.Resolve(ctx, ref)
 	}
-	lock, err := lockfile.Read(e.ws)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", lockfile.Name, err)
+	pinned, from := "", ""
+	if e.ent != nil && e.ent.ImageDigests[ref] != "" {
+		pinned, from = e.ent.ImageDigests[ref], "the host registry"
+	} else if p := e.cfg.LockImages[ref]; p != "" {
+		pinned, from = p, lockfile.Name
 	}
-	if pinned, ok := lock.Images[ref]; ok {
+	if pinned != "" {
 		img, err := e.store.Resolve(ctx, pinned)
+		if err == nil {
+			e.recordPin(ref, pinned, false)
+		}
 		if !errors.Is(err, dockerrt.ErrImageNotFound) {
 			return img, err
 		}
 		if ref != baseimage.Tag && ref != "msbx-base" {
-			return nil, fmt.Errorf("%s is pinned in %s to %s, which is not on this Docker host (removed, or a local image that was rebuilt). Pull that digest, or delete the entry to re-resolve %s", ref, lockfile.Name, pinned, ref)
+			return nil, fmt.Errorf("%s is pinned (in %s) to %s, which is not on this Docker host (removed, or a local image that was rebuilt). Pull that digest, or delete the pin (msbx workspace unpin %s) to re-resolve it", ref, from, pinned, ref)
 		}
 		// msbx-base is built by msbx itself: a rebuild changes its ID.
 		fmt.Fprintf(os.Stderr, "msbx: msbx-base was rebuilt since it was pinned (%s), re-resolving\n", pinned)
-		delete(lock.Images, ref)
 	}
 	img, err := e.store.Resolve(ctx, ref)
 	if errors.Is(err, dockerrt.ErrImageNotFound) || (err != nil && ref == "msbx-base") {
@@ -272,16 +282,59 @@ func (e *vmEnv) resolveImage(ctx context.Context) (*dockerrt.ImageInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	pinned := img.ID
+	pinned = img.ID
 	if len(img.RepoDigests) > 0 {
 		pinned = img.RepoDigests[0]
 	}
-	lock.Images[ref] = pinned
-	if err := lock.Write(e.ws); err != nil {
+	if err := e.recordPin(ref, pinned, true); err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(os.Stderr, "msbx: %s resolved to %s (recorded in %s)\n", ref, pinned, lockfile.Name)
+	fmt.Fprintf(os.Stderr, "msbx: %s resolved to %s (recorded in the host registry and %s)\n", ref, pinned, lockfile.Name)
 	return img, nil
+}
+
+// recordPin stores ref -> pinned in the host registry and, with lock, in
+// the workspace's .msbx.lock (then re-approved if it was approved).
+func (e *vmEnv) recordPin(ref, pinned string, lock bool) error {
+	if e.ent == nil {
+		return nil
+	}
+	if e.ent.ImageDigests[ref] != pinned {
+		dd, err := dataDir()
+		if err != nil {
+			return err
+		}
+		reg, err := wsreg.Open(dd)
+		if err != nil {
+			return err
+		}
+		if x := reg.ByID(e.ent.ID); x != nil {
+			if x.ImageDigests == nil {
+				x.ImageDigests = map[string]string{}
+			}
+			x.ImageDigests[ref] = pinned
+			if err := reg.Save(); err != nil {
+				reg.Close()
+				return err
+			}
+			e.ent = x
+		}
+		reg.Close()
+	}
+	if !lock {
+		return nil
+	}
+	was := e.settingsPending()
+	l, err := lockfile.Read(e.ws)
+	if err != nil {
+		return fmt.Errorf("%s: %w", lockfile.Name, err)
+	}
+	l.Images[ref] = pinned
+	if err := l.Write(e.ws); err != nil {
+		return err
+	}
+	e.repinAfterWrite(was)
+	return nil
 }
 
 func (e *vmEnv) start(ctx context.Context) error {

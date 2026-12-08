@@ -7,6 +7,7 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$root/test/lib.sh"
 M="${MSBX:-$root/bin/msbx}"
 image="${IMAGE:-msbx-test-tools}"
 allowed="${ALLOWED:-github.com}"
@@ -18,6 +19,7 @@ check() { local n="$1"; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
 
 mkdir -p "$ws" && git init -q "$ws"
 printf 'policy:\n  preset: locked\n  allow: [%s]\n' "$allowed" > "$ws/.msbx.yaml"
+trust_ws "$ws"
 cleanup() { (cd "$ws" && "$M" rm --image "$image" >/dev/null 2>&1); rm -rf "$ws"; }
 trap cleanup EXIT
 cd "$ws"
