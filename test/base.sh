@@ -34,8 +34,25 @@ check "npm install through the registry front" grep -q NPM-OK <<<"$out"
 if G 'command -v dockerd' | grep -q dockerd; then
 	"$M" rm --image "$image" >/dev/null 2>&1
 	printf 'docker: true\ndisks:\n  docker: 10G\n' > .msbx.yaml
-	out=$(G 'for i in $(seq 30); do docker info >/dev/null 2>&1 && break; sleep 0.5; done; docker run --rm hello-world 2>&1 | grep -m1 "Hello from Docker"')
-	check "--with docker: dockerd runs, the user runs a container" grep -q 'Hello from Docker' <<<"$out"
+	# The VM's console (dockerd logs there), shown when a docker check fails.
+	vm="msbx-$(printf %s "$(git rev-parse --show-toplevel)" | sha256sum | cut -c1-12)"
+	dbg() { echo "    | guest:"; sed 's/^/    |   /' <<<"$out" | tail -25; echo "    | console ($vm):"; docker logs "$vm" 2>&1 | grep -v 'cloud-hypervisor:\|msbx-netd: denied' | tail -40 | sed 's/^/    |   /'; }
+	# dockerd can take a while on nested KVM (CI); then a container from an
+	# image built in the VM (static gofmt on scratch), no network: dockerd +
+	# containerd + runc alone.
+	out=$(G 'for i in $(seq 240); do docker info >/dev/null 2>&1 && break; sleep 0.5; done; echo "waited ${i}x0.5s"
+		docker info 2>&1 | grep -E "Server Version|Storage Driver|Cgroup|ERROR|error" | head -6
+		d=$(mktemp -d) && cp /usr/local/go/bin/gofmt "$d/" && printf "FROM scratch\nCOPY gofmt /gofmt\nENTRYPOINT [\"/gofmt\"]\n" > "$d/Dockerfile" &&
+		DOCKER_BUILDKIT=0 docker build -q -t msbx-local "$d" >/dev/null 2>&1 || echo "BUILD FAILED"
+		echo "package  ok" | docker run --rm -i --network none msbx-local 2>&1 | tail -3')
+	if grep -qx 'package ok' <<<"$out"; then ok "--with docker: dockerd runs, the user runs a container ($(head -1 <<<"$out"))"
+	else bad "--with docker: dockerd runs, the user runs a container"; dbg; fi
+	# A pull through the policy (Docker Hub). Anonymous pulls are rate
+	# limited per IP: shared CI runners hit that.
+	out=$(G 'docker pull -q hello-world 2>&1 | tail -3; docker run --rm hello-world 2>&1 | grep -m1 "Hello from Docker"')
+	if grep -q 'Hello from Docker' <<<"$out"; then ok "--with docker: docker pull from Docker Hub through the policy"
+	elif grep -qi 'toomanyrequests\|rate limit' <<<"$out"; then echo "SKIP  docker pull: Docker Hub rate limit ($(grep -i -m1 'toomanyrequests\|rate limit' <<<"$out" | cut -c1-80))"
+	else bad "--with docker: docker pull from Docker Hub through the policy"; dbg; fi
 	rm -f .msbx.yaml
 else
 	echo "SKIP  docker group not built (msbx build-base --with docker)"
