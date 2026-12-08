@@ -58,6 +58,8 @@ disks:
   host_free_floor: 10G
 
 # --- Network policy (the guest's outbound access) --------------------------------------
+# Read when the VM starts. After editing preset or allow, `msbx policy reload`
+# applies them to the running VM (approvals are kept); dns_refusal needs a restart.
 
 policy:
   # locked: only the model API and the registry front.

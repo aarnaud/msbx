@@ -63,6 +63,7 @@ msbx                     # VM for this workspace (created on first use), attache
 msbx shell               # another shell;  msbx exec -- make test  runs a command
 msbx forward 3000        # guest :3000 on host 127.0.0.1:3000
 msbx requests            # what the agent asked to reach;  msbx approve ID
+msbx policy reload       # apply policy: edits (config.yaml, .msbx.yaml) to the running VM
 msbx stop | msbx rm      # shut down (disks kept) | delete
 msbx run IMAGE           # disposable VM from any image (interactive; --once for a command)
 ```

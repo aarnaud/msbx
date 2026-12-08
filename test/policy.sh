@@ -97,9 +97,35 @@ for h in a b c d e f; do G msbxctl request-access "$h.example.com" --reason x >/
 out=$(G msbxctl request-access g.example.com --reason x)
 check "pending requests are capped ($out)" grep -q 'too many pending' <<<"$out"
 
-# 12. balanced (default) preset: the host is allowed without asking.
-"$M" stop --image "$image" >/dev/null 2>&1
-sed -i 's/preset: locked/preset: balanced/' .msbx.yaml
+# 12. msbx policy reload: a config edit applies to the running VM (no
+# restart: same boot id); approvals stay. H2 is in balanced, not in locked.
+H2="${HOST2:-go.dev}"
+reach2() { G ./nettest https "https://$H2/" | grep -q '"ok":true'; }
+boot=$(G cat /proc/sys/kernel/random/boot_id)
+if ! curl -s -o /dev/null --max-time 5 "https://$H2/"; then
+	echo "SKIP  policy reload ($H2 not reachable from this machine)"
+	sed -i 's/preset: locked/preset: balanced/' .msbx.yaml; X policy reload >/dev/null
+else
+	if reach2; then bad "locked: $H2 denied"; else ok "locked: $H2 denied"; fi
+	sed -i 's/preset: locked/preset: balanced/' .msbx.yaml
+	out=$(X policy reload 2>&1)
+	check "policy reload locked -> balanced lists +$H2 ($(grep -c '^  + ' <<<"$out") added)" grep -q "^  + $H2:443 (preset:balanced)" <<<"$out"
+	check "...$H2 reachable at once, guest sees it in msbxctl policy" bash -c "$(declare -f G reach2); M='$M' image='$image' H2='$H2'; reach2 && G msbxctl policy | grep -q '$H2:443'"
+	sed -i 's/preset: balanced/preset: locked/' .msbx.yaml
+	out=$(X policy reload 2>&1)
+	check "policy reload balanced -> locked lists -$H2" grep -q "^  - $H2:443 (preset:balanced)" <<<"$out"
+	if reach2; then bad "...$H2 denied again"; else ok "...$H2 denied again"; fi
+	out=$(X policy show)
+	check "...host grants and approvals kept across reloads" bash -c "grep -q '\*.githubusercontent.com:443 *host' <<<\"\$1\" && grep -q 'approved:' <<<\"\$1\"" _ "$out"
+	sed -i 's/preset: locked/preset: balanced/' .msbx.yaml
+	X policy reload >/dev/null
+	check "...no restart (same boot id)" test "$(G cat /proc/sys/kernel/random/boot_id)" = "$boot"
+fi
+mkdir -p "$ws-idle" && git init -q "$ws-idle"
+out=$("$M" policy reload --workspace "$ws-idle" --image "$image" 2>&1); rm -rf "$ws-idle"
+check "policy reload with no running VM says so" grep -q 'not running' <<<"$out"
+
+# balanced (default) preset: the host is allowed without asking.
 check "balanced preset allows $HOST" reach
 
 # 13. balanced: Claude Code, Codex CLI, Gemini CLI / Antigravity can work.

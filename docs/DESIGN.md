@@ -735,6 +735,15 @@ config, then `.msbx.yaml`, then flags). The CLI sends it to the runner as one
 merged result to netd on every change (`set-policy`, applied atomically, no
 VM restart). 1h grants lapse on their own (15 s resolution).
 
+**`msbx policy reload`** applies config edits (`policy.preset`, `policy.allow`, both config
+files) to the running VM. The CLI computes the spec as a start would and sends it over the
+host-only `control.sock` (`set-base`). The supervisor checks it compiles, swaps the base under
+its lock, pushes it, and restores the old base if netd refuses. Approvals and `msbx policy
+allow` grants stay on top. The reply lists the rules added and removed, which also go to the
+audit log (`reload`). Connections already open stay up: like an approval, the policy decides
+new connections and DNS answers. `dns_refusal` and `registries:` are wired at boot and still
+need `msbx stop`.
+
 ### msbxctl (guest)
 Static binary on the boot disk, copied to `/usr/local/bin/msbxctl` at every
 boot (always matches the runner). It speaks to the supervisor over **vsock

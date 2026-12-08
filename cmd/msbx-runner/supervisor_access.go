@@ -269,8 +269,34 @@ func (a *accessCtl) hostOp(req map[string]json.RawMessage, op string) (any, bool
 		a.logAudit("allow", map[string]any{"rule": rule.String(), "duration": str("duration")})
 		return rule.String(), true, a.push()
 	case "policy":
+		a.mu.Lock()
 		sp := a.spec()
+		a.mu.Unlock()
 		return sp, true, nil
+	case "set-base":
+		// msbx policy reload: the config's policy replaces the one the VM
+		// started with; approvals and host grants stay on top of it.
+		var nb policy.Spec
+		if err := json.Unmarshal(req["policy"], &nb); err != nil {
+			return nil, true, fmt.Errorf("bad policy: %w", err)
+		}
+		if err := (&policy.Policy{}).Apply(nb); err != nil {
+			return nil, true, fmt.Errorf("bad policy: %w", err)
+		}
+		a.mu.Lock()
+		old := a.base
+		a.base = nb
+		a.mu.Unlock()
+		if err := a.push(); err != nil {
+			a.mu.Lock()
+			a.base = old
+			a.mu.Unlock()
+			return nil, true, fmt.Errorf("policy update failed (the previous policy stays): %w", err)
+		}
+		d := proto.PolicyReload{OpenBefore: old.Open, OpenAfter: nb.Open}
+		d.Added, d.Removed = ruleDiff(old.Rules, nb.Rules)
+		a.logAudit("reload", d)
+		return d, true, nil
 	case "denied":
 		since := time.Now().Add(-time.Hour)
 		if s := str("since"); s != "" {
@@ -303,4 +329,31 @@ func summarizeDenied(events []Event, host string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ruleDiff: rules in b and not in a (added), in a and not in b (removed),
+// as "RULE (source)".
+func ruleDiff(a, b []policy.Rule) (added, removed []string) {
+	key := func(r policy.Rule) string { return r.String() + " (" + r.Source + ")" }
+	in := func(rs []policy.Rule) map[string]bool {
+		m := map[string]bool{}
+		for _, r := range rs {
+			m[key(r)] = true
+		}
+		return m
+	}
+	ia, ib := in(a), in(b)
+	for k := range ib {
+		if !ia[k] {
+			added = append(added, k)
+		}
+	}
+	for k := range ia {
+		if !ib[k] {
+			removed = append(removed, k)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	return added, removed
 }

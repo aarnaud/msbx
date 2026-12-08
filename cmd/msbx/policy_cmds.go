@@ -334,6 +334,43 @@ func cmdPolicy(ctx context.Context, args []string) error {
 		}
 		fmt.Printf("allowed %s\n", r.String())
 		return nil
+	case "reload":
+		cf, fs := parseWS("policy reload", args)
+		_ = fs.Parse(args)
+		e, err := newVMEnv(ctx, cf)
+		if err != nil {
+			return err
+		}
+		defer e.close()
+		if !e.running(ctx) {
+			return errors.New("the workspace VM is not running (it reads the policy when it starts)")
+		}
+		// The policy a start would compute now: preset, policy.allow,
+		// workspace-scoped approvals.
+		sp, err := effectiveSpec(e.cfg, e.vmDir)
+		if err != nil {
+			return err
+		}
+		b, _ := json.Marshal(sp)
+		var d proto.PolicyReload
+		if err := controlReq(e.runDir, proto.ControlRequest{Op: "set-base", Policy: b}, &d); err != nil {
+			return err
+		}
+		fmt.Printf("policy reloaded: preset %s (%s), %d rules\n", e.cfg.Preset, e.cfg.Sources["policy.preset"], len(sp.Rules))
+		if d.OpenBefore != d.OpenAfter {
+			fmt.Printf("open (any public TCP): %v -> %v\n", d.OpenBefore, d.OpenAfter)
+		}
+		for _, x := range d.Added {
+			fmt.Println("  + " + x)
+		}
+		for _, x := range d.Removed {
+			fmt.Println("  - " + x)
+		}
+		if len(d.Added)+len(d.Removed) == 0 && d.OpenBefore == d.OpenAfter {
+			fmt.Println("  (no change)")
+		}
+		fmt.Println("approvals and `msbx policy allow` grants are kept. dns_refusal and registries: apply at the next start.")
+		return nil
 	case "log":
 		cf, fs := parseWS("policy log", args)
 		_ = fs.Parse(args)
@@ -353,7 +390,7 @@ func cmdPolicy(ctx context.Context, args []string) error {
 		_, err = os.Stdout.Write(b)
 		return err
 	}
-	return errors.New("usage: msbx policy show | allow RULE [--duration 1h] [--persist] | log")
+	return errors.New("usage: msbx policy show | allow RULE [--duration 1h] [--persist] | reload | log")
 }
 
 // cmdDenied: recent denials (host view of `msbxctl denied`).

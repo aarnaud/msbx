@@ -227,7 +227,7 @@ func gracefulStop(api *chapi.Client, vsock string) {
 
 func isAccessOp(op string) bool {
 	switch op {
-	case "requests", "approve", "deny", "allow", "policy", "denied", "resolve":
+	case "requests", "approve", "deny", "allow", "policy", "set-base", "denied", "resolve":
 		return true
 	}
 	return false

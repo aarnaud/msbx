@@ -128,6 +128,16 @@ type ControlRequest struct {
 	// resize-disk: disk name (cache, docker, upper) and new size.
 	Disk    string `json:"disk,omitempty"`
 	SizeMiB int64  `json:"size_mib,omitempty"`
+	// set-base: the policy from the config (policy.Spec), as at a start.
+	Policy json.RawMessage `json:"policy,omitempty"`
+}
+
+// PolicyReload: what set-base changed (rules as "RULE (source)").
+type PolicyReload struct {
+	Added      []string `json:"added"`
+	Removed    []string `json:"removed"`
+	OpenBefore bool     `json:"open_before"`
+	OpenAfter  bool     `json:"open_after"`
 }
 
 // SpaceState: the host free-space guard of one VM.

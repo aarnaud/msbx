@@ -41,7 +41,7 @@ Network policy (phase g):
   requests [--all]          agent access requests, with what you need to decide
   approve ID [--duration session|1h|persistent] [--scope sandbox|workspace]
   deny ID
-  policy show | allow RULE [--duration 1h] [--persist] | log
+  policy show | allow RULE [--duration 1h] [--persist] | reload | log
   denied [--since 10m]      recent blocked connections
   init --agents-file        write the sandbox instructions (AGENTS.md) into the workspace
 
