@@ -147,13 +147,23 @@ ran, `ghcr.io/<owner>/msbx-runner:<version>@sha256:…`, and pulls it on first u
    `msbx-runner`, then verifies the image against its `SHA256SUMS`.
 3. **acceptance:** enables `/dev/kvm` on the GitHub-hosted runner and runs
    `test/run-all.sh` against that image, in container mode.
-4. **publish:** pushes the tested image, unchanged apart from OCI labels, on `main` and
+4. **base:** builds the `msbx-base` guest image twice with `msbx build-base`: default, and
+   full (`--with rust,docker,k8s,cloud,codex,gemini`). Each one is checked for its tools and
+   run through `test/base.sh` in a VM. On `main` and `v*` tags each is pushed as an
+   immutable candidate, `ghcr.io/<owner>/msbx-base:sha-<commit>[-full]`.
+5. **publish:** pushes the tested image, unchanged apart from OCI labels, on `main` and
    `v*` tags, with a build provenance attestation:
    `ghcr.io/<owner>/msbx-runner:{latest,main,sha-<commit>,<version>}`.
-5. **release:** for `v*` tags only. It builds the binary pinned to that image and creates
+6. **publish-base:** once acceptance and base both pass, tags those candidates, with a build
+   provenance attestation: `ghcr.io/<owner>/msbx-base:{latest,<version>,<x.y>}` and
+   `ghcr.io/<owner>/msbx-base:{full,<version>-full,<x.y>-full}`.
+7. **release:** for `v*` tags only. It builds the binary pinned to that image and creates
    the GitHub release; `-rc` style tags become prereleases.
 
-To use it: `docker pull ghcr.io/<owner>/msbx-runner:latest`, then pass
+To use the published guest image instead of building it locally, set it in your config
+(`image: ghcr.io/<owner>/msbx-base:full`); msbx pins the tag's digest in `.msbx.lock`.
+
+To use the runner image: `docker pull ghcr.io/<owner>/msbx-runner:latest`, then pass
 `--runner-image ghcr.io/<owner>/msbx-runner:latest`. You can check it with
 `gh attestation verify oci://ghcr.io/<owner>/msbx-runner:latest --owner <owner>`.
 

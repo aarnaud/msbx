@@ -1494,8 +1494,12 @@ Modelled on the agents-sandbox dev container (`agent/Dockerfile` there), adapted
   - rustup 1.29.3;
   - `--with k8s`: kubectl v1.37.3, helm v4.3.3 (chosen by hand, inside the 7-day window) and kustomize v5.8.3,
     sha256-checked against the checksums published on `dl.k8s.io`, `get.helm.sh` and GitHub.
-    The downloads retry (`curl --retry 3 --retry-all-errors`): the first connection from a
-    fresh build container to helm's CDN was reset now and then.
+    Every download in the Dockerfile retries (`curl --retry 3 --retry-all-errors`): the first
+    connection from a fresh build container to a CDN (helm's, Google's) was reset now and then.
+  - CI (`base` job) builds and tests the default and the full image (every group) on each push
+    and publishes both to GHCR (README, "CI and the published image"). `packages.microsoft.com`
+    (az, in `cloud`) is not reachable from this development environment, so the `cloud` group
+    is only built in CI.
 - **Found while testing `--with docker`:**
   - The guest init did not mount cgroup2, so dockerd failed with "Devices cgroup isn't mounted".
     Every guest now gets `/sys/fs/cgroup`: cgroup2, nsdelegate, nosuid/nodev/noexec.

@@ -72,7 +72,7 @@ RUN export GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
 
 # GitHub CLI (signed apt repository).
 RUN install -m 0755 -d /usr/share/keyrings \
- && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
+ && curl -fsSL --retry 3 --retry-all-errors https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
  && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
  && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
  && apt-get update && apt-get install -y --no-install-recommends gh \
@@ -115,7 +115,7 @@ ARG RUSTUP_VERSION=1.29.3
 ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 ENV RUSTUP_HOME=/usr/local/rustup PATH="/usr/local/cargo/bin:${PATH}"
 RUN if [ -n "${WITH_RUST}" ]; then set -eu; \
-      curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"; \
+      curl -fsSL --retry 3 --retry-all-errors -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"; \
       echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c -; chmod +x /tmp/rustup-init; \
       CARGO_HOME=/usr/local/cargo /tmp/rustup-init -y --no-modify-path --profile default --default-toolchain stable; \
       CARGO_HOME=/usr/local/cargo /usr/local/cargo/bin/rustup component add rust-analyzer; \
@@ -127,7 +127,7 @@ RUN if [ -n "${WITH_RUST}" ]; then set -eu; \
 ARG WITH_DOCKER=""
 RUN if [ -n "${WITH_DOCKER}" ]; then set -eu; \
       install -m 0755 -d /etc/apt/keyrings; \
-      curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg; \
+      curl -fsSL --retry 3 --retry-all-errors https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg; \
       echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian bookworm stable" > /etc/apt/sources.list.d/docker.list; \
       apt-get update; apt-get install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin iptables; \
       rm -rf /var/lib/apt/lists/*; \
@@ -155,9 +155,9 @@ RUN if [ -n "${WITH_K8S}" ]; then set -eu; \
 ARG WITH_CLOUD=""
 RUN if [ -n "${WITH_CLOUD}" ]; then set -eu; \
       install -m 0755 -d /usr/share/keyrings; \
-      curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg; \
+      curl -fsSL --retry 3 --retry-all-errors https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg; \
       echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" > /etc/apt/sources.list.d/google-cloud-sdk.list; \
-      curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /usr/share/keyrings/microsoft.gpg; \
+      curl -fsSL --retry 3 --retry-all-errors https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /usr/share/keyrings/microsoft.gpg; \
       echo "deb [signed-by=/usr/share/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/azure-cli bookworm main" > /etc/apt/sources.list.d/azure-cli.list; \
       apt-get update; apt-get install -y --no-install-recommends google-cloud-cli azure-cli; \
       rm -rf /var/lib/apt/lists/*; \
