@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"msbx/internal/config"
 )
@@ -55,7 +56,7 @@ func TestBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := config.Home{GitIdentity: true, Files: []string{"~/.claude", "~/.ssh/id_ed25519", "~/.config/nvim", "~/.config/tool", "~/.gitconfig", "~/missing"}}
-	p, err := Build(home, h, "Ada", "ada@example.org")
+	p, err := Build(home, h, "Ada", "ada@example.org", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestBuild(t *testing.T) {
 		}
 	}
 	// hooks kept on request
-	p2, _ := Build(home, config.Home{Files: []string{"~/.claude/settings.json"}, ClaudeHooks: true}, "", "")
+	p2, _ := Build(home, config.Home{Files: []string{"~/.claude/settings.json"}, ClaudeHooks: true}, "", "", "")
 	if !strings.Contains(entries(t, p2.Tar)["claude/settings.json"], "hooks") {
 		t.Error("claude_hooks: true should keep hooks")
 	}
@@ -102,7 +103,7 @@ func TestSymlinkedItemRefused(t *testing.T) {
 	if err := os.Symlink(filepath.Join(home, "real"), filepath.Join(home, "via")); err != nil {
 		t.Fatal(err)
 	}
-	p, err := Build(home, config.Home{Files: []string{"~/via"}}, "", "")
+	p, err := Build(home, config.Home{Files: []string{"~/via"}}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestInternalSymlinks(t *testing.T) {
 	os.Symlink("../../../../etc/passwd", filepath.Join(home, ".claude/plugins/p/escape"))
 	os.Symlink("/etc/passwd", filepath.Join(home, ".claude/plugins/p/abs"))
 	write(t, home, ".claude/projects/-x/s.jsonl", "{}", 0o644)
-	p, err := Build(home, config.Home{Files: []string{"~/.claude"}}, "", "")
+	p, err := Build(home, config.Home{Files: []string{"~/.claude"}}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,5 +144,84 @@ func TestInternalSymlinks(t *testing.T) {
 	}
 	if len(p.Skipped) != 1 || p.Skipped[0] != "~/.claude/projects" {
 		t.Errorf("skipped %v", p.Skipped)
+	}
+}
+
+func TestProjectKey(t *testing.T) {
+	if k, ok := ProjectKey("/home/ada/Devs/agents-sandbox"); !ok || k != "-home-ada-Devs-agents-sandbox" {
+		t.Errorf("got %q %v", k, ok)
+	}
+	if k, _ := ProjectKey("/w/my.app_v2"); k != "-w-my-app-v2" {
+		t.Errorf("got %q", k)
+	}
+	if _, ok := ProjectKey("/" + strings.Repeat("a", 200)); ok {
+		t.Error("a path past 200 characters must not match")
+	}
+}
+
+func TestClaudeProject(t *testing.T) {
+	home := t.TempDir()
+	key := "-w-app"
+	pd := filepath.Join(home, ".claude/projects", key)
+	write(t, home, ".claude/projects/"+key+"/s1.jsonl", `{"a":1}`+"\n", 0o600)
+	write(t, home, ".claude/projects/"+key+"/s1/subagents/agent-1.jsonl", "{}\n", 0o600)
+	write(t, home, ".claude/projects/"+key+"/memory/MEMORY.md", "- note\n", 0o644)
+	write(t, home, ".claude/projects/"+key+"/leak.jsonl", `{"t":"ghp_0123456789abcdef0123456789abcdef0123"}`, 0o600)
+	write(t, home, ".claude/projects/-w-other/s9.jsonl", "{}\n", 0o600)
+	os.MkdirAll(filepath.Join(pd, "s2/subagents"), 0o755)
+	os.Symlink(filepath.Join(pd, "s1/subagents/agent-1.jsonl"), filepath.Join(pd, "s2/subagents/agent-1.jsonl")) // absolute, inside
+	os.Symlink(filepath.Join(home, ".claude/projects/-w-other/s9.jsonl"), filepath.Join(pd, "out.jsonl"))         // leaves the folder
+	old := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	os.Chtimes(filepath.Join(pd, "s1.jsonl"), old, old)
+
+	h := config.Home{ClaudeProject: true, Files: []string{"~/.claude"}}
+	write(t, home, ".claude/CLAUDE.md", "x", 0o644)
+	p, err := Build(home, h, "", "", "/w/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(bytes.NewReader(p.Tar))
+	got, links, mt := map[string]bool{}, map[string]string{}, map[string]time.Time{}
+	for {
+		hd, err := tr.Next()
+		if err != nil {
+			break
+		}
+		got[hd.Name] = true
+		mt[hd.Name] = hd.ModTime
+		if hd.Typeflag == tar.TypeSymlink {
+			links[hd.Name] = hd.Linkname
+		}
+	}
+	base := "claude/projects/" + key + "/"
+	for _, want := range []string{base + "s1.jsonl", base + "s1/subagents/agent-1.jsonl", base + "memory/MEMORY.md", "claude/CLAUDE.md"} {
+		if !got[want] {
+			t.Errorf("%s not sent (%v)", want, p.Entries)
+		}
+	}
+	for n := range got {
+		if strings.HasPrefix(n, "claude/projects/-w-other") || n == base+"leak.jsonl" || n == base+"out.jsonl" {
+			t.Errorf("%s was sent", n)
+		}
+	}
+	if links[base+"s2/subagents/agent-1.jsonl"] != "../../s1/subagents/agent-1.jsonl" {
+		t.Errorf("absolute link inside the folder: %v", links)
+	}
+	if !mt[base+"s1.jsonl"].Equal(old) {
+		t.Errorf("mtime %v, want %v", mt[base+"s1.jsonl"], old)
+	}
+	refused := map[string]bool{}
+	for _, r := range p.Refused {
+		refused[r.Path] = true
+	}
+	if !refused["~/.claude/projects/"+key+"/leak.jsonl"] || !refused["~/.claude/projects/"+key+"/out.jsonl"] {
+		t.Errorf("refused %v", p.Refused)
+	}
+	// off by default; ~/.claude alone still skips projects/
+	p, _ = Build(home, config.Home{Files: []string{"~/.claude"}}, "", "", "/w/app")
+	for _, n := range p.Entries {
+		if strings.HasPrefix(n, "claude/projects") {
+			t.Errorf("sent without home.claude_project: %s", n)
+		}
 	}
 }

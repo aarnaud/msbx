@@ -40,7 +40,7 @@ func (e *vmEnv) buildProfile() (*homeprofile.Profile, error) {
 	if e.cfg.Home.GitIdentity {
 		name, email = gitIdentity()
 	}
-	return homeprofile.Build(home, e.cfg.Home, name, email)
+	return homeprofile.Build(home, e.cfg.Home, name, email, e.ws)
 }
 
 // homeSync sends the profile to the running VM. It also resets the managed
@@ -130,6 +130,11 @@ func cmdHome(ctx context.Context, args []string) error {
 			state = "set (value passed to sessions, never stored)"
 		}
 		fmt.Printf("env:       %s: %s\n", n, state)
+	}
+	if e.cfg.Home.ClaudeProject {
+		if key, ok := homeprofile.ProjectKey(e.ws); ok {
+			fmt.Printf("project:   ~/.claude/projects/%s (this workspace's sessions and memory; the newer copy wins)\n", key)
+		}
 	}
 	cd := "/var/cache/msbx/claude (cache disk: sessions survive msbx rm)"
 	if !e.cfg.Home.ClaudeState {

@@ -53,6 +53,13 @@ home:
   env_passthrough: [MSBX_TEST_TOKEN]
 EOF
 export MSBX_TEST_TOKEN="tok-$$-$RANDOM-secret"
+# This workspace's Claude project folder (home.claude_project, section 7c).
+key=$(sed 's/[^A-Za-z0-9]/-/g' <<<"$ws"); P="$H/.claude/projects/$key"
+mkdir -p "$P/memory" "$P/s1/subagents" "$P/s2/subagents"
+echo '{"turn":"HOST-V1"}' > "$P/hs.jsonl"; touch -d '2026-01-01 00:00' "$P/hs.jsonl"
+echo '- PROJECT-MEMORY' > "$P/memory/MEMORY.md"
+echo '{}' > "$P/s1/subagents/a.jsonl"; ln -s "$P/s1/subagents/a.jsonl" "$P/s2/subagents/a.jsonl"
+echo '{"t":"ghp_0123456789abcdef0123456789abcdef0123"}' > "$P/leak.jsonl"
 # (~/.config/msbx is msbx's own state on the host: its ssh key, known_hosts.)
 snapshot() { (cd "$H" && find . -path ./.config/msbx -prune -o \( -type f -o -type l \) -print0 | sort -z | xargs -0 sha256sum 2>/dev/null; find . -path ./.config/msbx -prune -o -print | sort); }
 before=$(snapshot)
@@ -134,6 +141,27 @@ G 'echo "{\"claudeAiOauth\":{\"accessToken\":\"GUEST-REFRESHED\"}}" > $CLAUDE_CO
 "$M" stop --image "$image" >/dev/null 2>&1
 out=$(G 'cat $CLAUDE_CONFIG_DIR/.credentials.json')
 check "...and not overwritten at the next start (the guest's refreshed token stays)" grep -q GUEST-REFRESHED <<<"$out"
+
+# --- 7c. claude_project: this workspace's sessions, newer copy wins ---------------------------
+out=$(G "ls \$CLAUDE_CONFIG_DIR/projects/$key 2>&1")
+check "claude_project off: the host project folder is not sent" grep -q 'No such file' <<<"$out"
+sed -i 's/^home:$/home:\n  claude_project: true/' "$H/.config/msbx/config.yaml"
+out=$("$M" home show --image "$image" 2>&1)
+check "home show: the project folder, the token file refused" bash -c "grep -q 'project:.*$key' <<<\"\$1\" && grep -qF 'refused:   ~/.claude/projects/$key/leak.jsonl' <<<\"\$1\"" _ "$out"
+"$M" stop --image "$image" >/dev/null 2>&1
+q="\$CLAUDE_CONFIG_DIR/projects/$key"
+out=$(G "cat $q/hs.jsonl $q/memory/MEMORY.md; readlink $q/s2/subagents/a.jsonl; ls $q/leak.jsonl \$CLAUDE_CONFIG_DIR/projects/-host 2>&1")
+check "claude_project: session + memory sent, link made relative" bash -c "grep -q HOST-V1 <<<\"\$1\" && grep -q PROJECT-MEMORY <<<\"\$1\" && grep -qx ../../s1/subagents/a.jsonl <<<\"\$1\"" _ "$out"
+check "...token file and other projects not sent" bash -c "[ \$(grep -c 'No such file' <<<\"\$1\") = 2 ]" _ "$out"
+G "echo '{\"turn\":\"GUEST-TURN\"}' >> $q/hs.jsonl" >/dev/null
+"$M" stop --image "$image" >/dev/null 2>&1
+out=$(G "cat $q/hs.jsonl")
+check "a session continued in the guest is kept at the next start" grep -q GUEST-TURN <<<"$out"
+sleep 1; echo '{"turn":"HOST-V2"}' > "$P/hs.jsonl"
+"$M" stop --image "$image" >/dev/null 2>&1
+out=$(G "cat $q/hs.jsonl")
+check "a session continued on the host (newer) replaces the guest copy" bash -c "grep -q HOST-V2 <<<\"\$1\" && ! grep -q GUEST-TURN <<<\"\$1\"" _ "$out"
+echo '{"turn":"HOST-V1"}' > "$P/hs.jsonl"   # (the snapshot compares content)
 
 # --- 8. Nothing flowed back to the host; a repository cannot ask for host files --------------------
 after=$(snapshot)

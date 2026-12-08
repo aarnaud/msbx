@@ -47,6 +47,9 @@ type HomeFile struct {
 	// installed only when the guest has none (default false).
 	ClaudeCredentials *bool `yaml:"claude_credentials"`
 	ClaudeState       *bool `yaml:"claude_state"` // Claude Code state on the cache disk (default true)
+	// ClaudeProject: also send this workspace's ~/.claude/projects/<key>
+	// (its sessions and auto-memory), newer file wins (default false).
+	ClaudeProject *bool `yaml:"claude_project"`
 }
 
 // Home is the effective home profile.
@@ -57,6 +60,7 @@ type Home struct {
 	ClaudeHooks       bool
 	ClaudeState       bool
 	ClaudeCredentials bool
+	ClaudeProject     bool
 }
 
 type DiskFile struct {
@@ -137,7 +141,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.claude_project"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -294,6 +298,9 @@ func (c *Config) apply(f *File, src string) error {
 		if h.ClaudeCredentials != nil {
 			c.Home.ClaudeCredentials = *h.ClaudeCredentials
 		}
+		if h.ClaudeProject != nil {
+			c.Home.ClaudeProject, c.Sources["home.claude_project"] = *h.ClaudeProject, src
+		}
 		if h.ClaudeState != nil {
 			c.Home.ClaudeState, c.Sources["home.claude_state"] = *h.ClaudeState, src
 		}
@@ -355,6 +362,8 @@ func (c *Config) Value(key string) string {
 		return "[" + strings.Join(c.Home.EnvPassthrough, ", ") + "]"
 	case "home.claude_state":
 		return strconv.FormatBool(c.Home.ClaudeState)
+	case "home.claude_project":
+		return strconv.FormatBool(c.Home.ClaudeProject)
 	case "policy.preset":
 		return c.Preset
 	case "policy.allow":

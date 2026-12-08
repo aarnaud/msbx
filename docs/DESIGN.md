@@ -1306,6 +1306,24 @@ host-side credential injection (the spec's later MITM phase) would remove even t
   Files are created `O_EXCL|O_NOFOLLOW` after removing whatever was at the path.
 
 ### Export
+**This workspace's project folder** (`home.claude_project: true`, off by default) sends
+`~/.claude/projects/<key>` for the current workspace only, so its host sessions can be resumed
+in the VM and its auto-memory (`memory/`) applies there:
+- the key is Claude Code's: the absolute path with every character other than `[A-Za-z0-9]`
+  as `-`. The workspace has the same path in the guest, so the guest's Claude Code finds it.
+  Paths over 200 characters, which Claude Code shortens with a hash, are refused;
+- other projects' folders are never sent; each file gets the usual checks (token patterns,
+  no link leaving the folder). An absolute link inside the folder (Claude Code writes some
+  for subagent transcripts) is sent as a relative one. Transcripts may be up to 64 MiB;
+- one way, newer wins: the guest installs a host file only when its own copy is missing or
+  older (mtime, to the second), then gives it the host's mtime. A session continued in the VM
+  is kept at the next start; one continued on the host afterwards replaces it. Links are only
+  created where the guest has nothing. Nothing goes back to the host;
+- why not a mount: a writable one would let the agent write transcripts the host's Claude Code
+  later loads on resume (an escape by prompt injection); read-only would stop resuming. The
+  cost of the copy: the agent in the VM can read this project's transcripts, including
+  whatever was pasted into them on the host and did not match a token pattern.
+
 `msbx claude export DIR` copies `projects/**/*.jsonl` to the host, for reading and archiving:
 - symlinks are skipped, never followed, and only regular files are taken;
 - the host treats the tar as untrusted: only `projects/*.jsonl` entries are kept, extraction

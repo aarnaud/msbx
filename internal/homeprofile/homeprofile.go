@@ -32,7 +32,23 @@ const (
 	MaxFile    = 32 << 20
 	MaxTotal   = 256 << 20
 	MaxEntries = 20000
+	// MaxProjectFile: transcripts of long sessions (home.claude_project).
+	MaxProjectFile = 64 << 20
 )
+
+// ProjectKey is the folder Claude Code keeps a project's sessions in, under
+// ~/.claude/projects: the absolute path with every character other than
+// [A-Za-z0-9] replaced by '-'. ok is false for paths past 200 characters,
+// which Claude Code shortens with a hash.
+func ProjectKey(dir string) (key string, ok bool) {
+	b := []byte(dir)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			b[i] = '-'
+		}
+	}
+	return string(b), len(b) <= 200
+}
 
 // claudeRuntime: Claude Code's own state under ~/.claude, skipped (not
 // refused) when the user lists ~/.claude: it is large, private, and the
@@ -181,13 +197,17 @@ func SanitizeClaudeSettings(b []byte, keepHooks bool) ([]byte, []string, error) 
 }
 
 // Build assembles the profile from the host home directory.
-func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, error) {
+// workspace is the workspace path (the same in the guest), for
+// home.claude_project.
+func Build(home string, h config.Home, gitName, gitEmail, workspace string) (*Profile, error) {
 	p := &Profile{}
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	now := time.Now()
 	seen := map[string]bool{}
-	add := func(name string, mode int64, data []byte) error {
+	var addT func(name string, mode int64, data []byte, mtime time.Time) error
+	add := func(name string, mode int64, data []byte) error { return addT(name, mode, data, now) }
+	addT = func(name string, mode int64, data []byte, mtime time.Time) error {
 		if seen[name] {
 			return nil
 		}
@@ -202,7 +222,7 @@ func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, erro
 		if data == nil {
 			typ = tar.TypeDir
 		}
-		if err := tw.WriteHeader(&tar.Header{Typeflag: typ, Name: name, Mode: mode, Size: int64(len(data)), ModTime: now}); err != nil {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: typ, Name: name, Mode: mode, Size: int64(len(data)), ModTime: mtime}); err != nil {
 			return err
 		}
 		if data != nil {
@@ -258,8 +278,13 @@ func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, erro
 			refuse(rel, "copied as identity only (home.git_identity), never as is")
 			return nil
 		}
-		if fi.Size() > MaxFile {
-			refuse(rel, fmt.Sprintf("larger than %d MiB", MaxFile>>20))
+		name := dest(rel)
+		project := strings.HasPrefix(name, "claude/projects/")
+		if max := int64(MaxFile); fi.Size() > max && !(project && fi.Size() <= MaxProjectFile) {
+			if project {
+				max = MaxProjectFile
+			}
+			refuse(rel, fmt.Sprintf("larger than %d MiB", max>>20))
 			return nil
 		}
 		b, err := os.ReadFile(filepath.Join(home, rel))
@@ -271,7 +296,10 @@ func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, erro
 			refuse(rel, why)
 			return nil
 		}
-		name := dest(rel)
+		if project {
+			// The real mtime: the guest keeps whichever copy is newer.
+			return addT(name, 0o600, b, fi.ModTime())
+		}
 		if name == "claude/settings.json" || name == "claude/settings.local.json" {
 			clean, removed, err := SanitizeClaudeSettings(b, h.ClaudeHooks)
 			if err != nil {
@@ -289,39 +317,38 @@ func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, erro
 		}
 		return add(name, mode, b)
 	}
-	for _, item := range h.Files {
+	// addItem sends one listed item. runtime: the item is Claude Code
+	// runtime state asked for on purpose (home.claude_project).
+	addItem := func(item string, runtime bool) error {
 		rel := strings.TrimPrefix(path.Clean(strings.TrimPrefix(item, "~/")), "/")
 		if rel == "." || rel == "" || strings.HasPrefix(rel, "..") {
 			refuse(rel, "not inside the home directory")
-			continue
+			return nil
 		}
 		top := filepath.Join(home, rel)
 		// No symlink on the way to the item either.
 		if r, err := filepath.EvalSymlinks(top); err != nil {
 			refuse(rel, "missing")
-			continue
+			return nil
 		} else if r != top {
 			refuse(rel, "is or goes through a symlink")
-			continue
+			return nil
 		}
 		fi, err := os.Lstat(top)
 		if err != nil {
 			refuse(rel, err.Error())
-			continue
+			return nil
 		}
 		if why := secretPath(rel); why != "" {
 			refuse(rel, why)
-			continue
+			return nil
 		}
 		if fi.Mode().IsRegular() {
-			if err := addFile(rel, fi); err != nil {
-				return nil, err
-			}
-			continue
+			return addFile(rel, fi)
 		}
 		if !fi.IsDir() {
 			refuse(rel, "not a regular file or directory")
-			continue
+			return nil
 		}
 		var walkErr error
 		_ = filepath.WalkDir(top, func(pth string, d fs.DirEntry, err error) error {
@@ -330,7 +357,7 @@ func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, erro
 			}
 			r, _ := filepath.Rel(home, pth)
 			r = filepath.ToSlash(r)
-			if c, ok := strings.CutPrefix(r, ".claude/"); ok && claudeRuntime[strings.SplitN(c, "/", 2)[0]] {
+			if c, ok := strings.CutPrefix(r, ".claude/"); ok && !runtime && claudeRuntime[strings.SplitN(c, "/", 2)[0]] {
 				if !strings.Contains(c, "/") {
 					p.Skipped = append(p.Skipped, "~/"+r)
 				}
@@ -347,14 +374,23 @@ func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, erro
 			case info.Mode()&fs.ModeSymlink != 0:
 				// Kept only if relative and staying inside the listed item
 				// (e.g. a plugin's node_modules/.bin): sent as a link.
+				// An absolute link inside the item is sent as a relative one.
 				t, err := os.Readlink(pth)
-				if err != nil || filepath.IsAbs(t) {
+				if err != nil {
+					refuse(r, err.Error())
+					return nil
+				}
+				dst := t
+				if !filepath.IsAbs(t) {
+					dst = filepath.Join(filepath.Dir(pth), t)
+				}
+				dst = filepath.Clean(dst)
+				if dst != top && !strings.HasPrefix(dst, top+"/") {
 					refuse(r, "symlink out of "+item)
 					return nil
 				}
-				dst := filepath.Clean(filepath.Join(filepath.Dir(pth), t))
-				if dst != top && !strings.HasPrefix(dst, top+"/") {
-					refuse(r, "symlink out of "+item)
+				if t, err = filepath.Rel(filepath.Dir(pth), dst); err != nil {
+					refuse(r, err.Error())
 					return nil
 				}
 				if err := addLink(dest(r), t); err != nil {
@@ -383,8 +419,20 @@ func Build(home string, h config.Home, gitName, gitEmail string) (*Profile, erro
 				return nil
 			}
 		})
-		if walkErr != nil {
-			return nil, walkErr
+		return walkErr
+	}
+	for _, item := range h.Files {
+		if err := addItem(item, false); err != nil {
+			return nil, err
+		}
+	}
+	if h.ClaudeProject && workspace != "" {
+		if key, ok := ProjectKey(workspace); !ok {
+			refuse(".claude/projects/", "the workspace path is too long for its Claude project folder")
+		} else if _, err := os.Stat(filepath.Join(home, ".claude/projects", key)); err == nil {
+			if err := addItem("~/.claude/projects/"+key, true); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := tw.Close(); err != nil {

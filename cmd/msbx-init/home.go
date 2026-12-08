@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -210,11 +211,12 @@ func homeInstall(args []string) error {
 		return err
 	}
 	type entry struct {
-		dst  string
-		mode os.FileMode
-		data []byte
-		dir  bool
-		link string // symlink target (relative, inside the same tree)
+		dst   string
+		mode  os.FileMode
+		data  []byte
+		dir   bool
+		link  string // symlink target (relative, inside the same tree)
+		mtime time.Time
 	}
 	var ents []entry
 	tr := tar.NewReader(bytes.NewReader(data))
@@ -256,7 +258,7 @@ func homeInstall(args []string) error {
 		case tar.TypeDir:
 			ents = append(ents, entry{dst: dst, dir: true})
 		case tar.TypeReg:
-			b, err := io.ReadAll(io.LimitReader(tr, homeprofile.MaxFile+1))
+			b, err := io.ReadAll(io.LimitReader(tr, homeprofile.MaxProjectFile+1))
 			if err != nil {
 				return err
 			}
@@ -264,7 +266,7 @@ func homeInstall(args []string) error {
 			if h.Mode&0o111 != 0 {
 				mode = 0o755
 			}
-			ents = append(ents, entry{dst: dst, mode: mode, data: b})
+			ents = append(ents, entry{dst: dst, mode: mode, data: b, mtime: h.ModTime})
 		default:
 			return fmt.Errorf("bad entry type in %q", h.Name)
 		}
@@ -303,9 +305,15 @@ func homeInstall(args []string) error {
 			}
 			continue
 		}
+		project := strings.HasPrefix(e.dst, filepath.Join(cd, "projects")+"/")
 		if e.link != "" {
 			if err := os.MkdirAll(filepath.Dir(e.dst), 0o755); err != nil {
 				return err
+			}
+			if project {
+				if _, err := os.Lstat(e.dst); err == nil {
+					continue // the guest's own file or link stays
+				}
 			}
 			_ = os.Remove(e.dst)
 			if err := os.Symlink(e.link, e.dst); err != nil {
@@ -315,6 +323,14 @@ func homeInstall(args []string) error {
 		}
 		if err := os.MkdirAll(filepath.Dir(e.dst), 0o755); err != nil {
 			return err
+		}
+		if project {
+			// home.claude_project: the newer copy wins, so sessions continued
+			// in the guest are not overwritten at the next start.
+			if fi, err := os.Lstat(e.dst); err == nil && !fi.ModTime().Truncate(time.Second).Before(e.mtime.Truncate(time.Second)) {
+				continue
+			}
+			e.mode = 0o600
 		}
 		if e.dst == filepath.Join(cd, homeprofile.ClaudeCredentials) {
 			// The login: seeded once. The guest's Claude refreshes its own
@@ -333,6 +349,9 @@ func homeInstall(args []string) error {
 		cerr := fh.Close()
 		if werr != nil || cerr != nil {
 			return errors.Join(werr, cerr)
+		}
+		if project {
+			_ = os.Chtimes(e.dst, e.mtime, e.mtime)
 		}
 		if rel, err := filepath.Rel(home, e.dst); err == nil && !strings.HasPrefix(rel, "..") && !strings.HasPrefix(e.dst, cd+"/") {
 			installed = append(installed, rel)

@@ -146,3 +146,12 @@ home:
   # Claude Code state (sessions, history) on the workspace's cache disk, so
   # it survives msbx rm. false: in the guest home (lost on rm).
   claude_state: true
+  # Also send this workspace's own Claude Code project folder,
+  # ~/.claude/projects/<the workspace path, each character other than a
+  # letter or digit as ->, e.g. ~/.claude/projects/-home-me-Devs-app: its sessions (to resume them in the
+  # VM) and its auto-memory. Only that folder, never other projects'. Files
+  # that look like they hold a token are refused (see `msbx home show`).
+  # One way: the guest keeps whichever copy of a file is newer, so a session
+  # continued in the VM is not overwritten; nothing goes back to the host.
+  # The agent in the VM can read these transcripts.
+  claude_project: false
