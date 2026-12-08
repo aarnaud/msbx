@@ -141,6 +141,12 @@ G 'echo "{\"claudeAiOauth\":{\"accessToken\":\"GUEST-REFRESHED\"}}" > $CLAUDE_CO
 "$M" stop --image "$image" >/dev/null 2>&1
 out=$(G 'cat $CLAUDE_CONFIG_DIR/.credentials.json')
 check "...and not overwritten at the next start (the guest's refreshed token stays)" grep -q GUEST-REFRESHED <<<"$out"
+# A real ~/.claude directory in the guest (a VM from before msbx linked it,
+# or the image's own) is moved aside, so ~/.claude still shows the login.
+G 'rm ~/.claude && mkdir ~/.claude && echo OLD-CONTENT > ~/.claude/old.txt' >/dev/null
+"$M" stop --image "$image" >/dev/null 2>&1
+out=$(G 'readlink ~/.claude; cat ~/.claude/.credentials.json ~/.claude.msbx-moved/old.txt 2>&1')
+check "an existing ~/.claude dir is moved aside, ~/.claude links again, login visible" bash -c "grep -qx /var/cache/msbx/claude <<<\"\$1\" && grep -q GUEST-REFRESHED <<<\"\$1\" && grep -q OLD-CONTENT <<<\"\$1\"" _ "$out"
 
 # --- 7c. claude_project: this workspace's sessions, newer copy wins ---------------------------
 out=$(G "ls \$CLAUDE_CONFIG_DIR/projects/$key 2>&1")

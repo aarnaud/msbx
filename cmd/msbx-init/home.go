@@ -458,8 +458,27 @@ func linkClaudeHome(cfg *proto.GuestConfig, home string) {
 	if cd == link {
 		return
 	}
-	if _, err := os.Lstat(link); err == nil {
-		return // the image's own ~/.claude (or a link from a previous boot): leave it
+	// ~/.claude must be this link: the user, tools and docs look there, and
+	// the profile (credentials included) is installed in cd. A directory
+	// already there (the image's, or from a VM that ran before msbx linked it,
+	// on the upper disk) is moved aside, not deleted.
+	if fi, err := os.Lstat(link); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if t, _ := os.Readlink(link); t == cd {
+				return
+			}
+			_ = os.Remove(link)
+		} else {
+			aside := link + ".msbx-moved"
+			if _, err := os.Lstat(aside); err == nil {
+				aside = fmt.Sprintf("%s.%d", aside, time.Now().Unix())
+			}
+			if err := os.Rename(link, aside); err != nil {
+				logf("~/.claude: cannot move the existing one aside: %v", err)
+				return
+			}
+			logf("~/.claude existed: moved to %s; ~/.claude now links to %s", aside, cd)
+		}
 	}
 	_ = mkdirOwned(home, int(cfg.UID), int(cfg.GID))
 	if err := os.Symlink(cd, link); err == nil {

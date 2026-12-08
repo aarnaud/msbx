@@ -1265,6 +1265,10 @@ own. `home show` lists what was skipped.
   A real 65 MiB, 5,249-entry `~/.claude` builds in about 1 s.
 - **`~/.claude` in the guest** is a symlink to the Claude dir, so absolute paths copied
   from the host (plugin install paths) resolve. The guest home has the same path.
+  A real `~/.claude` directory already there (the image's, or one left on the upper disk by a
+  VM that ran before msbx linked it) is moved to `~/.claude.msbx-moved` at boot, not deleted.
+  Before this fix, it stayed and hid the profile: the login was installed in the Claude dir,
+  and `~/.claude/.credentials.json` looked missing.
 - **The login** (`~/.claude/.credentials.json`) is sent only with
   `home.claude_credentials: true`. It is installed with mode 0600 and only if the guest has none:
   the guest's Claude then refreshes its own token, and the next start does not overwrite it.
