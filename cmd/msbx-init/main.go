@@ -98,6 +98,7 @@ func main() {
 	setupUser(cfg) // passwd entry, sudo, docker group + dockerd
 	env := buildEnv(cfg)
 	linkClaudeHome(cfg, envGet(env, "HOME"))
+	writeIdentityFiles(cfg)
 	if err := writeAgentsMD(cfg, envGet(env, "HOME")); err != nil {
 		logf("AGENTS.md: %v", err)
 	}

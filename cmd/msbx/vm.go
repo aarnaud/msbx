@@ -3,8 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -30,6 +28,7 @@ import (
 	"msbx/internal/proto"
 	"msbx/internal/registry"
 	"msbx/internal/workspace"
+	"msbx/internal/wsreg"
 	"msbx/policies"
 )
 
@@ -40,7 +39,8 @@ type vmEnv struct {
 	store       *imgstore.Store
 	cfg         *config.Config
 	ws, cwd     string
-	id          string
+	id          string       // directory key: vms/<id>, cache/<id>, msbx-<id> (DESIGN.md §20)
+	ent         *wsreg.Entry // the registry entry: workspace_id, name
 	runDir      string
 	vmDir       string
 	runnerImage string
@@ -50,6 +50,7 @@ type vmEnv struct {
 // commonFlags are accepted by every workspace command.
 type commonFlags struct {
 	workspace   string
+	target      string
 	image       string
 	cpus        int
 	mem         string
@@ -59,6 +60,7 @@ type commonFlags struct {
 
 func (c *commonFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.workspace, "workspace", "", "workspace directory (default: git toplevel, else the current directory)")
+	fs.StringVar(&c.target, "target", "", "a registered workspace by name, workspace_id prefix or vm_id (msbx workspace ls), instead of --workspace")
 	fs.StringVar(&c.image, "image", "", "guest image (default: from .msbx.yaml, else msbx-base)")
 	fs.IntVar(&c.cpus, "cpus", 0, "vCPUs")
 	fs.StringVar(&c.mem, "mem", "", "memory (MiB, or 4G...)")
@@ -85,11 +87,6 @@ func (c *commonFlags) file() *config.File {
 	return f
 }
 
-func vmID(ws string) string {
-	sum := sha256.Sum256([]byte(ws))
-	return hex.EncodeToString(sum[:])[:12]
-}
-
 func containerName(id string) string { return "msbx-" + id }
 
 func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
@@ -97,7 +94,7 @@ func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	ws, err := workspace.Resolve(cf.workspace, cwd)
+	ws, err := resolveWS(cf)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +141,12 @@ func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
 		rt.Close()
 		return nil, err
 	}
-	id := vmID(ws)
+	ent, err := registerWorkspace(ctx, vm, st.DataDir, ws, cfg.NameHint)
+	if err != nil {
+		rt.Close()
+		return nil, err
+	}
+	id := ent.Key
 	// No image chosen (flag or config): the one this VM last ran, so a VM
 	// started with --image keeps it (msbx ssh-proxy restarts, plain msbx).
 	if cfg.Sources["image"] == config.SourceDefault {
@@ -155,7 +157,7 @@ func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
 		}
 	}
 	return &vmEnv{
-		rt: rt, info: info, store: st, cfg: cfg, ws: ws, cwd: workspace.WorkingDir(ws, cwd), id: id,
+		rt: rt, info: info, store: st, cfg: cfg, ws: ws, cwd: workspace.WorkingDir(ws, cwd), id: id, ent: ent,
 		runDir: filepath.Join(base, id), vmDir: filepath.Join(st.DataDir, "vms", id),
 		runnerImage: cf.runnerImage, vm: vm,
 	}, nil
@@ -307,15 +309,22 @@ func (e *vmEnv) start(ctx context.Context) error {
 	if u != nil {
 		name = u.Username
 	}
+	vmID := randID() // this VM instance (a new one at every start)
+	if err := os.WriteFile(filepath.Join(e.vmDir, vmIDFile), []byte(vmID+"\n"), 0o660); err != nil {
+		return err
+	}
 	gcfg := proto.GuestConfig{
-		Mode:       "serve",
-		Hostname:   "msbx-" + sanitizeHost(filepath.Base(e.ws)),
-		Env:        img.Env,
-		WorkingDir: e.ws,
-		UID:        uint32(os.Getuid()),
-		GID:        uint32(os.Getgid()),
-		UserName:   name,
-		Workspace:  e.ws,
+		Mode:        "serve",
+		Hostname:    wsreg.Hostname(e.ent.Name),
+		Name:        e.ent.Name,
+		WorkspaceID: e.ent.ID,
+		VMID:        vmID,
+		Env:         img.Env,
+		WorkingDir:  e.ws,
+		UID:         uint32(os.Getuid()),
+		GID:         uint32(os.Getgid()),
+		UserName:    name,
+		Workspace:   e.ws,
 		// Claude state on the cache disk (sessions survive rm).
 		ClaudeState: e.cfg.Home.ClaudeState,
 	}
@@ -330,7 +339,7 @@ func (e *vmEnv) start(ctx context.Context) error {
 		}
 	}
 	if spec, err := effectiveSpec(e.cfg, e.vmDir); err == nil {
-		gcfg.AgentsMD = agentsmd.Render(e.ws, spec, cooldownText(e.cfg))
+		gcfg.AgentsMD = agentsmd.Render(e.agentsInfo(spec))
 	}
 	var extraNets []string
 	if e.cfg.Registries.Enabled {
@@ -372,6 +381,7 @@ func (e *vmEnv) start(ctx context.Context) error {
 		GuestNetwork:  true,
 		Labels: map[string]string{
 			"msbx.role": "vm", "msbx.id": e.id, "msbx.workspace": e.ws, "msbx.image": img.ID,
+			"msbx.workspace_id": e.ent.ID, "msbx.name": e.ent.Name, "msbx.vm_id": vmID,
 		},
 		Binds: []mount.Mount{
 			{Type: mount.TypeBind, Source: rf.Path, Target: rf.Path, ReadOnly: true},
@@ -496,7 +506,8 @@ func (e *vmEnv) networkArgs(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(args, "--audit", filepath.Join(e.vmDir, "policy-audit.jsonl")), nil
+	return append(args, "--audit", filepath.Join(e.vmDir, "policy-audit.jsonl"),
+		"--workspace-id", e.ent.ID, "--name", e.ent.Name), nil
 }
 
 func runnerPolicyArgs(cfg *config.Config, vmDir string) ([]string, error) {

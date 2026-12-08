@@ -21,6 +21,10 @@ import (
 
 // File is the YAML schema (.msbx.yaml and the user config).
 type File struct {
+	// Name: the workspace's initial label (workspace file only). The host
+	// registry is authoritative once the workspace is registered: later
+	// edits are ignored (msbx workspace rename; msbx doctor reports drift).
+	Name        *string         `yaml:"name"`
 	Runtime     *string         `yaml:"runtime"`
 	CPUs        *int            `yaml:"cpus"`
 	Memory      *string         `yaml:"memory"` // MiB as a number, or a size: 4096, 4G, 4096M
@@ -74,6 +78,7 @@ type DiskFile struct {
 
 // Config is the effective configuration.
 type Config struct {
+	NameHint    string // name: from the workspace file (a hint, see File.Name)
 	Runtime     string
 	CPUs        int
 	MemoryMiB   int64
@@ -178,6 +183,9 @@ func Load(h Host, workspace string, flags *File) (*Config, error) {
 		if f.SSHKeys != nil && p != UserConfigPath() {
 			return nil, fmt.Errorf("%s: ssh_keys: is only accepted in %s (keys grant access to every VM)", p, UserConfigPath())
 		}
+		if f.Name != nil && p == UserConfigPath() {
+			return nil, fmt.Errorf("%s: name: belongs in a workspace's .msbx.yaml", p)
+		}
 		if f.Home != nil && p != UserConfigPath() {
 			return nil, fmt.Errorf("%s: home: is only accepted in %s (a repository must not choose which host files enter a VM)", p, UserConfigPath())
 		}
@@ -203,6 +211,9 @@ func Load(h Host, workspace string, flags *File) (*Config, error) {
 }
 
 func (c *Config) apply(f *File, src string) error {
+	if f.Name != nil {
+		c.NameHint = *f.Name
+	}
 	if f.Runtime != nil {
 		c.Runtime, c.Sources["runtime"] = *f.Runtime, src
 	}

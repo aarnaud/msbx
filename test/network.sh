@@ -71,7 +71,7 @@ denied_fast "ICMP echo to 1.1.1.1" "$j" "unreachable\|prohibited\|code"
 denied_fast "address rule 10.0.0.0/8:80 still refused (private range)" "$(probe tcp 10.1.2.3:80)" "reset\|refused\|EOF"
 
 # 10. The runner's own networks are unreachable from the guest.
-VID="$("$M" config show --image "$image" | awk '/^vm id/{print $4}')"
+VID="$("$M" config show --image "$image" | awk '/^dir key/{print $4}')"
 gw=$(rexec "$VID" 0 sh -c "ip -4 route show default | awk '{print \$3}'")
 eth=$(rexec "$VID" 0 sh -c "ip -4 -o addr show dev eth0 | awk '{print \$4}' | cut -d/ -f1")
 denied_fast "guest -> the runner's gateway (Docker bridge, or the host's veth) $gw:80" "$(probe tcp "$gw:80")" "reset\|refused\|EOF"

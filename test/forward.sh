@@ -76,7 +76,7 @@ check "--unix listener is mode 0600" test "$(stat -c %a "$sock" 2>/dev/null)" = 
 check "HTTP through the Unix socket" bash -c "curl -fsS --max-time 5 --unix-socket '$sock' http://x/ | grep -q hello"
 
 # 8. Suspend/resume: new connections work after resume.
-rd="${MSBX_RUNTIME_DIR:-${XDG_RUNTIME_DIR}/msbx}/$("$M" config show --image "$image" | awk '/^vm id/{print $4}')"
+rd="${MSBX_RUNTIME_DIR:-${XDG_RUNTIME_DIR}/msbx}/$("$M" config show --image "$image" | awk '/^dir key/{print $4}')"
 ctl() { python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(b'{\"op\":\"'+sys.argv[2].encode()+b'\"}\n'); print(s.recv(4096).decode().strip())" "$rd/control.sock" "$1"; }
 check "pause" grep -q '"ok":true' <<<"$(ctl pause)"
 check "resume" grep -q '"ok":true' <<<"$(ctl resume)"

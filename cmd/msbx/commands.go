@@ -20,7 +20,7 @@ import (
 	"msbx/internal/dockerrt"
 	"msbx/internal/imgstore"
 	"msbx/internal/session"
-	"msbx/internal/workspace"
+	"msbx/internal/wsreg"
 )
 
 const mainSession = "main"
@@ -209,12 +209,15 @@ func cmdStop(ctx context.Context, args []string) error {
 func cmdRm(ctx context.Context, args []string) error {
 	cf, fs := parseWS("rm", args)
 	purge := fs.Bool("purge", false, "also delete the persistent cache disk")
-	byID := fs.String("id", "", "remove the VM with this id (from msbx ls), e.g. when its workspace no longer exists")
+	byID := fs.String("id", "", "same as --target: remove the VM of a registered workspace (msbx ls), e.g. when its directory no longer exists")
 	_ = fs.Parse(args)
+	if *byID == "" {
+		*byID = cf.target
+	}
 	var e *vmEnv
 	var err error
 	if *byID != "" {
-		e, err = envByID(*byID)
+		e, err = envByID(ctx, *byID)
 	} else {
 		e, err = newVMEnv(ctx, cf)
 	}
@@ -256,7 +259,8 @@ func cmdLs(ctx context.Context, args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSTATE\tSESSIONS\tUPPER (used/size)\tSSH\tWORKSPACE")
+	reg, _ := wsreg.Load(dd)
+	fmt.Fprintln(tw, "NAME\tWORKSPACE_ID\tVM_ID\tSTATE\tSESSIONS\tUPPER (used/size)\tSSH\tWORKSPACE")
 	for _, v := range vms {
 		id := v.Labels["msbx.id"]
 		state, sessions := "stopped", "-"
@@ -280,9 +284,22 @@ func cmdLs(ctx context.Context, args []string) error {
 		}
 		wsl := v.Labels["msbx.workspace"]
 		if _, err := os.Stat(wsl); err != nil {
-			wsl += " (gone: msbx rm --id " + id + ")"
+			wsl += " (gone: msbx rm --target " + id + ")"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", id, state, sessions, diskUsage(filepath.Join(dd, "vms", id, "upper.ext4")), sshName(id), wsl)
+		name, wsid := v.Labels["msbx.name"], wsreg.Short(v.Labels["msbx.workspace_id"])
+		if reg != nil {
+			if x := reg.ByKey(id); x != nil {
+				name, wsid = x.Name, x.Short() // renamed since the start
+			}
+		}
+		if name == "" {
+			name, wsid = "-", id+" (v3)"
+		}
+		vmid := v.Labels["msbx.vm_id"]
+		if vmid == "" {
+			vmid = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, wsid, vmid, state, sessions, diskUsage(filepath.Join(dd, "vms", id, "upper.ext4")), sshName(id), wsl)
 	}
 	return tw.Flush()
 }
@@ -318,11 +335,7 @@ func cmdConfig(ctx context.Context, args []string) error {
 	}
 	cf, fs := parseWS("config show", args[1:])
 	_ = fs.Parse(args[1:])
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	ws, err := workspace.Resolve(cf.workspace, cwd)
+	ws, err := resolveWS(cf)
 	if err != nil {
 		return err
 	}
@@ -330,13 +343,19 @@ func cmdConfig(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	dd, _ := dataDir()
+	ent, err := registerWorkspace(ctx, nil, dd, ws, c.NameHint)
+	if err != nil {
+		return err
+	}
 	fmt.Printf("workspace     = %s\n", ws)
-	fmt.Printf("vm id         = %s\n", vmID(ws))
+	fmt.Printf("name          = %s (registry)\n", ent.Name)
+	fmt.Printf("workspace_id  = %s\n", ent.ID)
+	fmt.Printf("dir key       = %s (vms/, cache/, runner msbx-%s)\n", ent.Key, ent.Key)
 	for _, l := range c.Show() {
 		fmt.Println(l)
 	}
-	dd, _ := dataDir()
-	spec, err := effectiveSpec(c, filepath.Join(dd, "vms", vmID(ws)))
+	spec, err := effectiveSpec(c, filepath.Join(dd, "vms", ent.Key))
 	if err != nil {
 		return err
 	}
@@ -356,17 +375,22 @@ func cmdConfig(ctx context.Context, args []string) error {
 func newFlagSet(name string) *flag.FlagSet { return flag.NewFlagSet(name, flag.ExitOnError) }
 
 // envByID: enough of a vmEnv to stop and delete a VM without its workspace.
-func envByID(id string) (*vmEnv, error) {
-	if len(id) != 12 || strings.Trim(id, "0123456789abcdef") != "" {
-		return nil, fmt.Errorf("%q is not a VM id (12 hex digits, see msbx ls)", id)
-	}
-	rt, err := dockerrt.New()
+// The target is a workspace name, workspace_id prefix, vm_id, or the
+// directory key msbx ls shows for an unregistered (v3) VM.
+func envByID(ctx context.Context, target string) (*vmEnv, error) {
+	dd, err := dataDir()
 	if err != nil {
 		return nil, err
 	}
-	dd, err := dataDir()
+	id := strings.ToLower(target)
+	ent, terr := resolveTarget(ctx, dd, target)
+	if terr == nil {
+		id = ent.Key
+	} else if _, err := os.Stat(filepath.Join(dd, "vms", id)); err != nil || len(id) != 12 || strings.Trim(id, "0123456789abcdef") != "" {
+		return nil, terr
+	}
+	rt, err := dockerrt.New()
 	if err != nil {
-		rt.Close()
 		return nil, err
 	}
 	base, err := runtimeBase()
@@ -382,7 +406,7 @@ func envByID(id string) (*vmEnv, error) {
 			vm = h
 		}
 	}
-	return &vmEnv{rt: rt, id: id, runDir: filepath.Join(base, id), vmDir: filepath.Join(dd, "vms", id),
+	return &vmEnv{rt: rt, id: id, ent: ent, runDir: filepath.Join(base, id), vmDir: filepath.Join(dd, "vms", id),
 		store: &imgstore.Store{DataDir: dd}, vm: vm}, nil
 }
 

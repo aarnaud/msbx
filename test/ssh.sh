@@ -77,8 +77,11 @@ out=$(S "$a" 'echo up')
 check "ssh to a stopped VM starts it" grep -q '^up$' <<<"$out"
 start "$D1"; start "$D2"
 "$M" ssh-config >/dev/null 2>&1
-out=$("$M" ssh-config 2>&1 | grep -o 'dup-[0-9a-f]\{4\}.msbx' | sort -u | tr '\n' ' ')
-check "same folder name twice: disambiguated ($out)" test "$(wc -w <<<"$out")" = 2
+# Names are not unique: a duplicate is offered by its short workspace_id only.
+out=$("$M" ssh-config 2>&1 | grep -o 'ssh [0-9a-f]\{12\}.msbx *# .*/dup$' | sort -u | tr '\n' ' ')
+check "same folder name twice: disambiguated by workspace_id ($out)" test "$(grep -o '\.msbx' <<<"$out" | wc -l)" = 2
+out=$("$M" ssh-proxy dup.msbx </dev/null 2>&1)
+check "the ambiguous name itself is refused, with candidates" grep -q 'matches 2 workspaces' <<<"$out"
 start "$N" "$nossh"
 out=$(S "msbx-ssh-nossh-$$.msbx" true)
 check "image without sshd: a clear error ($(grep -o 'the image has no sshd[^)]*)' <<<"$out" | head -1))" grep -q 'the image has no sshd' <<<"$out"

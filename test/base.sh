@@ -35,7 +35,7 @@ if G 'command -v dockerd' | grep -q dockerd; then
 	"$M" rm --image "$image" >/dev/null 2>&1
 	printf 'docker: true\ndisks:\n  docker: 10G\n' > .msbx.yaml
 	# The VM's console (dockerd logs there), shown when a docker check fails.
-	vm="msbx-$(printf %s "$(git rev-parse --show-toplevel)" | sha256sum | cut -c1-12)"
+	vm="msbx-$("$M" config show | awk '/^dir key/{print $4}')"
 	dbg() { echo "    | guest:"; sed 's/^/    |   /' <<<"$out" | tail -25; echo "    | console ($vm):"; docker logs "$vm" 2>&1 | grep -v 'cloud-hypervisor:\|msbx-netd: denied' | tail -40 | sed 's/^/    |   /'; }
 	# dockerd can take a while on nested KVM (CI); then a container from an
 	# image built in the VM (static gofmt on scratch), no network: dockerd +

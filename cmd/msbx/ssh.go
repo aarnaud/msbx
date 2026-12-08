@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"msbx/internal/wsreg"
 	"net"
 	"os"
 	"os/exec"
@@ -64,32 +65,34 @@ func recordWorkspace(vmDir, ws string) {
 
 type knownVM struct{ id, ws, name string }
 
+// knownVMs: registered workspaces whose directory exists. The ssh name is
+// the workspace name when unique, else the short workspace_id (names are
+// not unique; an ambiguous name never picks one).
 func knownVMs() ([]knownVM, error) {
 	dd, err := dataDir()
 	if err != nil {
 		return nil, err
 	}
-	files, _ := filepath.Glob(filepath.Join(dd, "vms", "*", wsFile))
-	var vms []knownVM
+	reg, err := wsreg.Load(dd)
+	if err != nil {
+		return nil, err
+	}
 	count := map[string]int{}
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			continue
+	for _, e := range reg.Entries() {
+		if _, err := os.Stat(e.Path); err == nil {
+			count[e.Name]++
 		}
-		ws := strings.TrimSpace(string(b))
-		if _, err := os.Stat(ws); err != nil {
+	}
+	var vms []knownVM
+	for _, e := range reg.Entries() {
+		if _, err := os.Stat(e.Path); err != nil {
 			continue // workspace gone
 		}
-		id := filepath.Base(filepath.Dir(f))
-		base := sanitizeHost(filepath.Base(ws))
-		vms = append(vms, knownVM{id: id, ws: ws, name: base})
-		count[base]++
-	}
-	for i := range vms {
-		if count[vms[i].name] > 1 {
-			vms[i].name += "-" + vms[i].id[:4]
+		name := e.Name
+		if count[name] > 1 {
+			name = e.Short()
 		}
+		vms = append(vms, knownVM{id: e.Key, ws: e.Path, name: name})
 	}
 	sort.Slice(vms, func(i, j int) bool { return vms[i].name < vms[j].name })
 	return vms, nil
@@ -108,18 +111,20 @@ func sshName(id string) string {
 
 func resolveSSH(host string) (*knownVM, error) {
 	name := strings.TrimSuffix(strings.ToLower(host), sshSuffix)
-	vms, err := knownVMs()
+	dd, err := dataDir()
 	if err != nil {
 		return nil, err
 	}
-	var names []string
-	for _, v := range vms {
-		if v.name == name || v.id == name {
-			return &v, nil
+	e, err := resolveTarget(context.Background(), dd, name)
+	if err != nil {
+		vms, _ := knownVMs()
+		var names []string
+		for _, v := range vms {
+			names = append(names, v.name+sshSuffix)
 		}
-		names = append(names, v.name+sshSuffix)
+		return nil, fmt.Errorf("%v (known: %s). Start the VM once from its workspace with msbx", err, strings.Join(names, ", "))
 	}
-	return nil, fmt.Errorf("no msbx workspace named %q (known: %s). Start the VM once from its workspace with msbx", host, strings.Join(names, ", "))
+	return &knownVM{id: e.Key, ws: e.Path, name: e.Name}, nil
 }
 
 // cmdSSHProxy: the ProxyCommand. stdin/stdout are the ssh transport; every

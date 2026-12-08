@@ -81,6 +81,7 @@ func cmdRequests(ctx context.Context, args []string) error {
 	}
 	var denied []netEvent
 	_ = controlReq(e.runDir, proto.ControlRequest{Op: "denied", Since: "1h"}, &denied)
+	fmt.Printf("workspace %s (%s)\n", e.ent.Name, e.ent.Short())
 	for _, r := range reqs {
 		printRequest(e.runDir, r, denied)
 	}
@@ -445,7 +446,7 @@ func cmdInit(ctx context.Context, args []string) error {
 	if _, err := os.Stat(path); err == nil && !*force {
 		return fmt.Errorf("%s exists (use --force to overwrite)", path)
 	}
-	if err := os.WriteFile(path, []byte(agentsmd.Render(e.ws, spec, cooldownText(e.cfg))), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(agentsmd.Render(e.agentsInfo(spec))), 0o644); err != nil {
 		return err
 	}
 	fmt.Println("wrote", path)

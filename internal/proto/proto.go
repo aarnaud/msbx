@@ -68,6 +68,12 @@ type GuestConfig struct {
 	// agent until the host asks for a poweroff.
 	Mode     string `json:"mode"`
 	Hostname string `json:"hostname,omitempty"`
+	// Identity of this VM (informational, nothing secret): the workspace
+	// name, workspace_id and vm_id, exported as MSBX_NAME,
+	// MSBX_WORKSPACE_ID, MSBX_VM_ID and shown in the prompt and title.
+	Name        string `json:"name,omitempty"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	VMID        string `json:"vm_id,omitempty"`
 
 	// Workload.
 	Cmd        []string `json:"cmd,omitempty"` // argv, already resolved from ENTRYPOINT/CMD/overrides

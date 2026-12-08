@@ -80,7 +80,8 @@ check "home show: settings.json sanitized (env, apiKeyHelper, hooks)" grep -q 'r
 # --- 2. In the guest ----------------------------------------------------------------------
 out=$(G 'echo CCD=$CLAUDE_CONFIG_DIR; git config --global --list; echo ---; cat $CLAUDE_CONFIG_DIR/CLAUDE.md; echo ---; cat $CLAUDE_CONFIG_DIR/settings.json; echo ---; ls -l $CLAUDE_CONFIG_DIR/skills/demo/run.sh; cat ~/.config/nvim/init.lua; for f in $CLAUDE_CONFIG_DIR/.credentials.json ~/.ssh/id_ed25519 ~/.config/leaky/conf ~/.config/nvim/evil; do [ -e "$f" ] || [ -L "$f" ] && echo PRESENT:$f; done; echo TOKEN=$MSBX_TEST_TOKEN')
 check "Claude config dir on the cache disk" grep -q 'CCD=/var/cache/msbx/claude' <<<"$out"
-check "git identity only (no credential helper, no URL rewrite)" bash -c "grep -q 'user.name=Test User' <<<\"\$1\" && grep -q 'user.email=test@example.org' <<<\"\$1\" && ! grep -qi 'credential\|insteadof\|SECRET@' <<<\"\$1\"" _ "$out"
+gitcfg=$(sed '/^---$/q' <<<"$out")   # git config --list only (the Claude files follow)
+check "git identity only (no credential helper, no URL rewrite)" bash -c "grep -q 'user.name=Test User' <<<\"\$1\" && grep -q 'user.email=test@example.org' <<<\"\$1\" && ! grep -qi 'credential\|insteadof\|SECRET@' <<<\"\$1\"" _ "$gitcfg"
 check "CLAUDE.md = the user's, then the sandbox instructions" bash -c "grep -q MY-PERSONAL-RULES <<<\"\$1\" && grep -qi 'msbxctl' <<<\"\$1\"" _ "$out"
 check "settings.json: model kept; env, apiKeyHelper, hooks removed" bash -c "grep -q opus <<<\"\$1\" && ! grep -q 'SECRET_ENV\|apiKeyHelper\|pwned' <<<\"\$1\"" _ "$out"
 check "skills copied, script executable; other files copied" bash -c "grep -q 'rwxr-xr-x.*run.sh' <<<\"\$1\" && grep -q 'set number' <<<\"\$1\"" _ "$out"

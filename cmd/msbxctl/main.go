@@ -28,6 +28,7 @@ const controlPort = 1027
 func usage() {
 	fmt.Fprint(os.Stderr, `usage: msbxctl <command>
 
+  whoami                          this VM's workspace name, workspace_id and vm_id
   policy                          show the active network policy (read-only)
   denied [--since 10m]            recent blocked connections and DNS queries
   request-access HOST[:PORT] --reason "why" [--duration session|1h|persistent] [--wait 60s]
@@ -118,6 +119,20 @@ func main() {
 
 func run(cmd string, args []string) error {
 	switch cmd {
+	case "whoami":
+		// Written by the init at boot; the host's identity (host_id, the
+		// signing key, cloud roles) is never visible here.
+		b, err := os.ReadFile("/etc/msbx/whoami.json")
+		if err != nil {
+			return err
+		}
+		var w map[string]string
+		if err := json.Unmarshal(b, &w); err != nil {
+			return err
+		}
+		for _, k := range []string{"name", "workspace_id", "vm_id"} {
+			fmt.Printf("%-13s %s\n", k, w[k])
+		}
 	case "policy":
 		r, err := call(request{Op: "policy"})
 		if err != nil {

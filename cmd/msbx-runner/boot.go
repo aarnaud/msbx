@@ -51,6 +51,7 @@ type bootOptions struct {
 	policyJSON  string
 	nxdomain    bool
 	auditPath   string
+	wsID, name  string // workspace_id and name, recorded in every audit line
 	registry    string
 	guestUID    int
 	guestGID    int
@@ -99,6 +100,8 @@ func boot(args []string) (rep bootReport) {
 	fs.StringVar(&o.policyJSON, "policy", "{}", "egress policy (JSON policy.Spec)")
 	fs.BoolVar(&o.nxdomain, "nxdomain", false, "DNS: NXDOMAIN instead of REFUSED for names outside the policy")
 	fs.StringVar(&o.auditPath, "audit", "", "policy audit log (JSON lines; requests and decisions)")
+	fs.StringVar(&o.wsID, "workspace-id", "", "workspace_id (audit lines)")
+	fs.StringVar(&o.name, "name", "", "workspace name (audit lines)")
 	fs.StringVar(&o.registry, "registry", "", "registry proxy URL (enables the registry front on the tap)")
 	fs.IntVar(&o.guestUID, "guest-uid", -1, "uid of the guest user (for virtiofsd uid translation)")
 	fs.IntVar(&o.guestGID, "guest-gid", -1, "gid of the guest user (for virtiofsd gid translation)")
@@ -440,7 +443,7 @@ func boot(args []string) (rep bootReport) {
 			space.setVsock(bridgeSock)
 		}
 		if o.network {
-			acc, err := newAccessCtl(o.policyJSON, o.auditPath)
+			acc, err := newAccessCtl(o.policyJSON, o.auditPath, o.wsID, o.name)
 			if err != nil {
 				return fail(fmt.Errorf("policy: %w", err))
 			}

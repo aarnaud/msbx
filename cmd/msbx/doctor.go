@@ -19,6 +19,7 @@ import (
 	"msbx/internal/policy"
 	"msbx/internal/proto"
 	"msbx/internal/registry"
+	"msbx/internal/wsreg"
 )
 
 // msbx doctor: what msbx needs from this host, and what deserves a warning.
@@ -172,6 +173,9 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		}
 		id, ws := v.Labels["msbx.id"], v.Labels["msbx.workspace"]
 		name := "vm " + id
+		if n := v.Labels["msbx.name"]; n != "" {
+			name = "vm " + n + " " + wsreg.Short(v.Labels["msbx.workspace_id"])
+		}
 		var sp policy.Spec
 		if err := controlReq(filepath.Join(base, id), proto.ControlRequest{Op: "policy"}, &sp); err == nil && sp.Open {
 			d.warn(name, ws+": open network policy (all TCP to public addresses)")
@@ -197,7 +201,40 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		}
 		d.ok(name, ws+": disks (allocated/size) "+strings.Join(parts, ", "))
 	}
+	doctorWorkspaces(d, dd)
 	return d.done()
+}
+
+// doctorWorkspaces: registry consistency, and workspace files that try to
+// change what the registry decides.
+func doctorWorkspaces(d *doctor, dd string) {
+	reg, err := wsreg.Load(dd)
+	if err != nil {
+		d.fail("workspace registry", err.Error())
+		return
+	}
+	if st, err := os.Stat(filepath.Join(dd, wsreg.FileName)); err == nil && st.Mode().Perm()&0o077 != 0 {
+		d.fail("workspace registry", fmt.Sprintf("%s is mode %o (want 0600)", filepath.Join(dd, wsreg.FileName), st.Mode().Perm()))
+	}
+	n := 0
+	for _, e := range reg.Entries() {
+		n++
+		label := "ws " + e.Name + " " + e.Short()
+		if _, err := os.Stat(e.Path); err != nil {
+			d.warn(label, e.Path+" is gone (msbx workspace rebind "+e.Short()+" NEW_PATH, or forget "+e.Short()+")")
+			continue
+		}
+		if c, err := config.Load(config.DetectHost(), e.Path, nil); err == nil && c.NameHint != "" && wsreg.Normalize(c.NameHint) != e.Name {
+			d.warn(label, fmt.Sprintf("name: %q in %s/.msbx.yaml is ignored: the registered name is %q (msbx workspace rename)", c.NameHint, e.Path, e.Name))
+		}
+		if e.Key != e.Short() {
+			d.warn(label, "still uses its v3 directories ("+e.Key+"): migrated at the next msbx command while its VM is stopped")
+		}
+		for _, w := range workspaceDoctor(e) {
+			d.warn(label, w)
+		}
+	}
+	d.ok("workspace registry", fmt.Sprintf("%d workspaces in %s", n, filepath.Join(dd, wsreg.FileName)))
 }
 
 func (d *doctor) done() error {

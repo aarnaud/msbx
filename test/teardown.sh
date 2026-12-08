@@ -23,7 +23,7 @@ cleanup() { (cd "$ws" 2>/dev/null && "$M" rm --purge --image "$image" >/dev/null
 trap cleanup EXIT
 cd "$ws"
 G() { "$M" exec --image "$image" -T -- sh -c "$1" 2>&1; }
-id=$(printf %s "$(pwd -P)" | sha256sum | cut -c1-12)
+id=$("$M" config show | awk '/^dir key/{print $4}')
 leftovers() {   # everything that may belong to VM $1; prints what exists
 	local i=$1
 	rleftovers "$i"
@@ -69,13 +69,13 @@ check "runner killed hard, then rm: nothing left ($(tr '\n' ';' <<<"$left"))" te
 # --- Workspace deleted before the VM: rm --id ------------------------------------------
 G true >/dev/null
 cd /; rm -rf "$ws"
-out=$("$M" ls | grep "^$id")
-check "ls flags a VM whose workspace is gone ($(cut -c1-12 <<<"$out")...$(grep -o 'gone.*' <<<"$out"))" grep -q "msbx rm --id $id" <<<"$out"
+out=$("$M" ls | grep " $id ")
+check "ls flags a VM whose workspace is gone ($(cut -c1-12 <<<"$out")...$(grep -o 'gone.*' <<<"$out"))" grep -q "msbx rm --target $id" <<<"$out"
 "$M" rm --purge --id "$id" >/dev/null 2>&1
 left=$(leftovers "$id")
 check "rm --id: nothing left, disks deleted ($(tr '\n' ';' <<<"$left"))" bash -c "[ -z '$left' ] && [ ! -e '$data/vms/$id' ] && [ ! -e '$data/cache/$id' ]"
 out=$("$M" rm --id ../etc 2>&1)
-check "rm --id refuses a non-id ($out)" grep -q 'not a VM id' <<<"$out"
+check "rm --id refuses a non-id ($out)" grep -q 'no workspace matches' <<<"$out"
 
 # --- One-shot run: no container, temp disk or run dir left ------------------------------------
 mkdir -p "$ws" && cd "$ws"

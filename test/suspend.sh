@@ -22,7 +22,7 @@ cleanup() { (cd "$ws" && "$M" rm --image "$image" >/dev/null 2>&1); rm -rf "$ws"
 trap cleanup EXIT
 cd "$ws"
 G() { "$M" exec --image "$image" -T -- sh -c "$1" 2>&1; }
-id=$(printf %s "$(pwd -P)" | sha256sum | cut -c1-12)
+id=$("$M" config show | awk '/^dir key/{print $4}')
 sock="${MSBX_RUNTIME_DIR:?}/$id/session.sock"
 
 # Guest clock: one settime request on the session socket (host side only).
@@ -51,7 +51,7 @@ out=$(settime "$(( $(date +%s%N) - 600*1000000000 ))")
 before=$(skew)
 check "guest clock set 10 minutes behind ($before s skew; $out)" python3 -c "import sys; sys.exit(not 590 < $before < 610)"
 "$M" pause >/dev/null
-st=$("$M" ls | awk -v id="$id" '$1==id{print $2}')
+st=$("$M" ls | awk -v id="$id" '$2==id{print $4}')
 check "msbx pause: VM paused ($st)" test "$st" = Paused
 sleep 2
 t0=$(date +%s%N)

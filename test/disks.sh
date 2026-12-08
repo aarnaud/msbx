@@ -21,7 +21,7 @@ cleanup() { rm -f "$ballast"; (cd "$ws" && "$M" rm --purge --image "$image" >/de
 trap cleanup EXIT
 cd "$ws"
 G()  { "$M" exec --image "$image" -T -- sh -c "$1" 2>&1; }
-id=$(printf %s "$(cd "$ws" && pwd -P)" | sha256sum | cut -c1-12)
+id=$("$M" config show --workspace "$ws" | awk '/^dir key/{print $4}')
 cache="$data/cache/$id/cache.ext4"; upper="$data/vms/$id/upper.ext4"; dockerd="$data/vms/$id/docker.ext4"
 alloc() { du -k "$1" 2>/dev/null | cut -f1; }      # KiB allocated on the host
 free_mib() { df -Pm "$data" | awk 'NR==2{print $4}'; }
@@ -122,17 +122,17 @@ else
 	wpid=$!
 	state=""; t0=$(date +%s)
 	for _ in $(seq 120); do
-		state=$("$M" ls | awk -v id="$id" '$1==id{print $2}')
+		state=$("$M" ls | awk -v id="$id" '$2==id{print $4}')
 		[ "$state" = Paused ] && break; sleep 0.25
 	done
 	tp=$(( $(date +%s) - t0 ))
 	low=$(free_mib)
 	check "VM paused below the floor (floor ${floor} MiB, host free ${low} MiB, after ${tp}s)" test "$state" = Paused
-	out=$("$M" ls | grep "^$id")
+	out=$("$M" ls | grep " $id ")
 	check "msbx ls says why ($(cut -c15-80 <<<"$out"))" grep -q 'host disk' <<<"$out"
 	rm -f "$ballast"
 	for _ in $(seq 60); do
-		state=$("$M" ls | awk -v id="$id" '$1==id{print $2}')
+		state=$("$M" ls | awk -v id="$id" '$2==id{print $4}')
 		[ "$state" = Running ] && break; sleep 0.25
 	done
 	check "VM resumed once space is back (host free $(free_mib) MiB)" test "$state" = Running

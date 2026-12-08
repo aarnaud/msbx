@@ -31,7 +31,10 @@ Workspace VM (phases a-d):
   stop                      shut the workspace VM down (disks are kept)
   pause | resume            freeze / thaw the workspace VM (resume sets the guest clock)
   rm [--purge]              stop it and delete its disks (--purge: also the cache disk)
-  ls                        list msbx VMs
+  ls                        list msbx VMs (name, short workspace_id, vm_id)
+  whoami                    name, workspace_id, host_id, vm_id, runtime, identity, policy preset
+  workspace ls | rename NAME | rebind WORKSPACE_ID NEW_PATH | forget WORKSPACE_ID | prune
+                            the workspace registry (a new path is a new workspace)
   forward [--bind A] [--auto-port] [--unix P] PORT|HOST:GUEST ...
                             reach a guest TCP service from the host (loopback by default)
   forward ls | forward rm HOST_PORT|--unix P
@@ -64,7 +67,7 @@ Disks (phase i):
                             empty cache subdirectories in the guest, then trim
   cache-disk resize SIZE    grow the cache disk (online when the VM runs)
   config show               effective configuration and where each value comes from
-  Common flags: --workspace DIR --image REF --cpus N --mem SIZE
+  Common flags: --workspace DIR | --target NAME|ID --image REF --cpus N --mem SIZE
 
 Images and building:
   run <image> [-- cmd...]   run a command in a disposable VM built from <image>
@@ -98,6 +101,10 @@ func main() {
 		err = cmdStop(ctx, os.Args[2:])
 	case "rm":
 		err = cmdRm(ctx, os.Args[2:])
+	case "workspace":
+		err = cmdWorkspace(ctx, os.Args[2:])
+	case "whoami":
+		err = cmdWhoami(ctx, os.Args[2:])
 	case "ls":
 		err = cmdLs(ctx, os.Args[2:])
 	case "config":

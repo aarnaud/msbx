@@ -83,6 +83,10 @@ func buildEnv(cfg *proto.GuestConfig) []string {
 			set("CLAUDE_CONFIG_DIR", claudeCacheDir)
 		}
 	}
+	for _, kv := range identityEnv(cfg) {
+		k, v, _ := strings.Cut(kv, "=")
+		set(k, v)
+	}
 	if cfg.Registry != "" {
 		for _, kv := range regguest.Env(cfg.Registry) {
 			k, v, _ := strings.Cut(kv, "=")

@@ -33,14 +33,16 @@ type accessCtl struct {
 	store *access.Store
 	audit string // JSON lines, in the VM's data dir (survives stop)
 	last  string // last spec pushed to netd (JSON)
+	wsID  string // workspace_id and name, in every audit line
+	name  string
 }
 
-func newAccessCtl(baseJSON, auditPath string) (*accessCtl, error) {
+func newAccessCtl(baseJSON, auditPath, wsID, name string) (*accessCtl, error) {
 	var base policy.Spec
 	if err := json.Unmarshal([]byte(baseJSON), &base); err != nil {
 		return nil, err
 	}
-	a := &accessCtl{base: base, store: access.NewStore(false), audit: auditPath}
+	a := &accessCtl{base: base, store: access.NewStore(false), audit: auditPath, wsID: wsID, name: name}
 	go a.expiryLoop()
 	return a, nil
 }
@@ -77,7 +79,11 @@ func (a *accessCtl) logAudit(event string, v any) {
 	if a.audit == "" {
 		return
 	}
-	b, _ := json.Marshal(map[string]any{"time": time.Now().UTC(), "event": event, "detail": v})
+	rec := map[string]any{"time": time.Now().UTC(), "event": event, "detail": v}
+	if a.wsID != "" {
+		rec["workspace_id"], rec["name"] = a.wsID, a.name
+	}
+	b, _ := json.Marshal(rec)
 	f, err := os.OpenFile(a.audit, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o660)
 	if err != nil {
 		return
