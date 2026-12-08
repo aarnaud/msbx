@@ -170,7 +170,7 @@ func TestClaudeProject(t *testing.T) {
 	write(t, home, ".claude/projects/-w-other/s9.jsonl", "{}\n", 0o600)
 	os.MkdirAll(filepath.Join(pd, "s2/subagents"), 0o755)
 	os.Symlink(filepath.Join(pd, "s1/subagents/agent-1.jsonl"), filepath.Join(pd, "s2/subagents/agent-1.jsonl")) // absolute, inside
-	os.Symlink(filepath.Join(home, ".claude/projects/-w-other/s9.jsonl"), filepath.Join(pd, "out.jsonl"))         // leaves the folder
+	os.Symlink(filepath.Join(home, ".claude/projects/-w-other/s9.jsonl"), filepath.Join(pd, "out.jsonl"))        // leaves the folder
 	old := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	os.Chtimes(filepath.Join(pd, "s1.jsonl"), old, old)
 
