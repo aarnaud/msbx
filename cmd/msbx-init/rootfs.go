@@ -150,7 +150,36 @@ func mountWorkspace(cfg *proto.GuestConfig) error {
 	if err := unix.Mount(proto.WorkspaceTag, ws, "virtiofs", flags, ""); err != nil {
 		return fmt.Errorf("mount workspace on %s: %w", ws, err)
 	}
+	maskConfigFiles(ws)
 	return nil
+}
+
+// maskConfigFiles hides the workspace's msbx files from the guest behind a
+// read-only empty file: the agent cannot edit what the next start reads
+// (without root in the guest: a speed bump, not a boundary; the boundary is
+// the trust pin on the host, DESIGN.md §20). Only regular files are masked
+// (never through a symlink the workspace could aim elsewhere).
+func maskConfigFiles(ws string) {
+	const empty = "/etc/msbx/empty"
+	_ = os.MkdirAll("/etc/msbx", 0o755)
+	if err := os.WriteFile(empty, nil, 0o444); err != nil && !os.IsExist(err) {
+		logf("mask: %v", err)
+		return
+	}
+	for _, n := range []string{".msbx.yaml", ".msbx.lock"} {
+		p := filepath.Join(ws, n)
+		st, err := os.Lstat(p)
+		if err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		if err := unix.Mount(empty, p, "", unix.MS_BIND, ""); err != nil {
+			logf("mask %s: %v", p, err)
+			continue
+		}
+		if err := unix.Mount("", p, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, ""); err != nil {
+			logf("mask %s read-only: %v", p, err)
+		}
+	}
 }
 
 // mkdirOwned creates the missing components of path, chowning each one it

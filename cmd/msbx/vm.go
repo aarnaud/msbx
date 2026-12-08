@@ -41,6 +41,7 @@ type vmEnv struct {
 	ws, cwd     string
 	id          string       // directory key: vms/<id>, cache/<id>, msbx-<id> (DESIGN.md §20)
 	ent         *wsreg.Entry // the registry entry: workspace_id, name
+	flags       *config.File // command-line settings (config reloads)
 	runDir      string
 	vmDir       string
 	runnerImage string
@@ -146,6 +147,12 @@ func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
 		rt.Close()
 		return nil, err
 	}
+	// Again with the trust decisions of this workspace_id: its host-side
+	// config, and only the approved sensitive sections of .msbx.yaml.
+	if cfg, err = config.LoadTrusted(config.DetectHost(), ws, cf.file(), trustFor(ent)); err != nil {
+		rt.Close()
+		return nil, err
+	}
 	id := ent.Key
 	// No image chosen (flag or config): the one this VM last ran, so a VM
 	// started with --image keeps it (msbx ssh-proxy restarts, plain msbx).
@@ -157,7 +164,7 @@ func newVMEnv(ctx context.Context, cf *commonFlags) (*vmEnv, error) {
 		}
 	}
 	return &vmEnv{
-		rt: rt, info: info, store: st, cfg: cfg, ws: ws, cwd: workspace.WorkingDir(ws, cwd), id: id, ent: ent,
+		rt: rt, info: info, store: st, cfg: cfg, ws: ws, cwd: workspace.WorkingDir(ws, cwd), id: id, ent: ent, flags: cf.file(),
 		runDir: filepath.Join(base, id), vmDir: filepath.Join(st.DataDir, "vms", id),
 		runnerImage: cf.runnerImage, vm: vm,
 	}, nil
@@ -209,6 +216,9 @@ func (e *vmEnv) ensure(ctx context.Context) (started bool, err error) {
 				return false, fmt.Errorf("the VM of %s is running another image (%.19s); run `msbx stop` first to switch to %s", e.ws, running, e.cfg.Image)
 			}
 		}
+		if len(e.cfg.Pending) > 0 {
+			fmt.Fprintf(os.Stderr, "msbx: warning: %s/.msbx.yaml has unapproved changes (msbx trust); the running VM keeps the settings it started with\n", e.ws)
+		}
 		if _, err := control(e.runDir, "status", 2*time.Second); err == nil {
 			return false, nil
 		}
@@ -223,6 +233,7 @@ func (e *vmEnv) ensure(ctx context.Context) (started bool, err error) {
 	case !errors.Is(err, dockerrt.ErrNoContainer):
 		return false, err
 	}
+	e.reviewTrust(ctx, true)
 	return true, e.start(ctx)
 }
 

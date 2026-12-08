@@ -17,6 +17,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"msbx/internal/lockfile"
 )
 
 // File is the YAML schema (.msbx.yaml and the user config).
@@ -38,6 +40,7 @@ type File struct {
 	Home        *HomeFile       `yaml:"home"`
 	SSH         *bool           `yaml:"ssh"`      // run the image's sshd for msbx ssh-proxy (default true)
 	SSHKeys     []string        `yaml:"ssh_keys"` // extra public keys for the guests' sshd (user config only)
+	Identity    *IdentityFile   `yaml:"identity"` // workload identity (identity.go): sensitive, see Trust
 }
 
 // HomeFile: what of the host user's home the guests get (user config only:
@@ -97,6 +100,14 @@ type Config struct {
 	Home        Home
 	SSH         bool
 	SSHKeys     []string
+	Identity    Identity
+
+	// Pending: sections of the workspace file that were NOT applied because
+	// the user has not approved their current content (msbx trust).
+	Pending []Pending
+	// WorkspaceIdentity: canonical text of the workspace file's identity:
+	// section ("" if none), applied or not.
+	WorkspaceIdentity string
 
 	// Source of each key: "default", "flag", a file path.
 	Sources map[string]string
@@ -146,7 +157,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.claude_project"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.claude_project", "identity.gcp", "identity.aws"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -161,13 +172,61 @@ func UserConfigPath() string {
 // Load applies user config, then the workspace file, then flags (a File
 // filled from CLI flags; nil fields are "not given").
 func Load(h Host, workspace string, flags *File) (*Config, error) {
+	return LoadTrusted(h, workspace, flags, nil)
+}
+
+// Trust says what the user approved of a workspace file (the workspace is
+// writable by the agent and by whoever wrote the repository).
+type Trust struct {
+	// HostWorkspaceFile: the per-workspace host config
+	// (~/.config/msbx/workspaces/<workspace_id>.yaml), trusted like the
+	// user config and applied after the workspace file.
+	HostWorkspaceFile string
+	// IdentityPin: hash of the approved identity: section.
+	IdentityPin string
+}
+
+// Pending is a section of the workspace file left out until approved.
+type Pending struct {
+	Kind  string // "identity"
+	File  string
+	Canon string // its canonical text
+	Hash  string
+}
+
+// HostWorkspacePath is where the per-workspace host config of a
+// workspace_id lives.
+func HostWorkspacePath(workspaceID string) string {
+	return filepath.Join(filepath.Dir(UserConfigPath()), "workspaces", workspaceID+".yaml")
+}
+
+// LoadTrusted is Load with trust decisions: without them (nil), a
+// workspace file's identity: section is never applied.
+func LoadTrusted(h Host, workspace string, flags *File, t *Trust) (*Config, error) {
+	if t == nil {
+		t = &Trust{}
+	}
 	c := Defaults(h)
 	paths := []string{UserConfigPath()}
+	wsFile := ""
 	if workspace != "" {
-		paths = append(paths, filepath.Join(workspace, ".msbx.yaml"))
+		wsFile = filepath.Join(workspace, ".msbx.yaml")
+		paths = append(paths, wsFile)
 	}
+	if t.HostWorkspaceFile != "" {
+		paths = append(paths, t.HostWorkspaceFile)
+	}
+	// identity: workspace file (if approved) < user config < host workspace file
+	var idWS, idHost *IdentityFile
+	idSrc := []string{}
 	for _, p := range paths {
-		b, err := os.ReadFile(p)
+		var b []byte
+		var err error
+		if p == wsFile {
+			b, err = lockfile.ReadNoFollow(p) // written by the guest: never through a symlink
+		} else {
+			b, err = os.ReadFile(p)
+		}
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -180,13 +239,32 @@ func Load(h Host, workspace string, flags *File) (*Config, error) {
 		if err := dec.Decode(&f); err != nil && err.Error() != "EOF" {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
-		if f.SSHKeys != nil && p != UserConfigPath() {
+		if f.SSHKeys != nil && p != UserConfigPath() && p != t.HostWorkspaceFile {
 			return nil, fmt.Errorf("%s: ssh_keys: is only accepted in %s (keys grant access to every VM)", p, UserConfigPath())
 		}
 		if f.Name != nil && p == UserConfigPath() {
 			return nil, fmt.Errorf("%s: name: belongs in a workspace's .msbx.yaml", p)
 		}
-		if f.Home != nil && p != UserConfigPath() {
+		if f.Name != nil && p == t.HostWorkspaceFile {
+			f.Name = nil
+		}
+		if f.Identity != nil {
+			if p == wsFile {
+				canon := CanonicalIdentity(f.Identity)
+				c.WorkspaceIdentity = canon
+				if Hash(canon) == t.IdentityPin {
+					idWS = f.Identity
+					idSrc = append(idSrc, p+" (approved)")
+				} else {
+					c.Pending = append(c.Pending, Pending{Kind: "identity", File: p, Canon: canon, Hash: Hash(canon)})
+				}
+			} else {
+				idHost = mergeIdentity(idHost, f.Identity)
+				idSrc = append(idSrc, p)
+			}
+			f.Identity = nil
+		}
+		if f.Home != nil && p != UserConfigPath() && p != t.HostWorkspaceFile {
 			return nil, fmt.Errorf("%s: home: is only accepted in %s (a repository must not choose which host files enter a VM)", p, UserConfigPath())
 		}
 		if err := c.apply(&f, p); err != nil {
@@ -197,6 +275,15 @@ func Load(h Host, workspace string, flags *File) (*Config, error) {
 		if err := c.apply(flags, SourceFlag); err != nil {
 			return nil, err
 		}
+	}
+	id, err := resolveIdentity(mergeIdentity(mergeIdentity(nil, idWS), idHost))
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s)", err, strings.Join(idSrc, " + "))
+	}
+	c.Identity = id
+	if len(idSrc) > 0 {
+		c.Sources["identity.gcp"] = strings.Join(idSrc, " + ")
+		c.Sources["identity.aws"] = c.Sources["identity.gcp"]
 	}
 	if c.Runtime != "container" && c.Runtime != "host" {
 		return nil, fmt.Errorf("runtime: %q is not container or host (%s)", c.Runtime, c.Sources["runtime"])
@@ -375,6 +462,22 @@ func (c *Config) Value(key string) string {
 		return strconv.FormatBool(c.Home.ClaudeState)
 	case "home.claude_project":
 		return strconv.FormatBool(c.Home.ClaudeProject)
+	case "identity.gcp":
+		g := c.Identity.GCP
+		if !g.Enabled {
+			return "off"
+		}
+		who := "federated principal"
+		if g.ServiceAccount != "" {
+			who = g.ServiceAccount
+		}
+		return fmt.Sprintf("on (%s, aud %s, scopes %s)", who, g.Audience(), strings.Join(g.Scopes, " "))
+	case "identity.aws":
+		a := c.Identity.AWS
+		if !a.Enabled {
+			return "off"
+		}
+		return fmt.Sprintf("on (%s, %s, %s)", a.RoleARN, a.Region, a.Duration)
 	case "policy.preset":
 		return c.Preset
 	case "policy.allow":

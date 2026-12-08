@@ -348,6 +348,9 @@ func cmdConfig(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if c, err = config.LoadTrusted(config.DetectHost(), ws, cf.file(), trustFor(ent)); err != nil {
+		return err
+	}
 	fmt.Printf("workspace     = %s\n", ws)
 	fmt.Printf("name          = %s (registry)\n", ent.Name)
 	fmt.Printf("workspace_id  = %s\n", ent.ID)
@@ -358,6 +361,9 @@ func cmdConfig(ctx context.Context, args []string) error {
 	spec, err := effectiveSpec(c, filepath.Join(dd, "vms", ent.Key))
 	if err != nil {
 		return err
+	}
+	for _, p := range c.Pending {
+		fmt.Printf("\nNOT APPLIED (not approved, msbx trust): %s", describePending(ent, p))
 	}
 	fmt.Println("\neffective allowlist (outbound, the guest can reach):")
 	if spec.Open {

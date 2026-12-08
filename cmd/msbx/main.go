@@ -35,6 +35,7 @@ Workspace VM (phases a-d):
   whoami                    name, workspace_id, host_id, vm_id, runtime, identity, policy preset
   workspace ls | rename NAME | rebind WORKSPACE_ID NEW_PATH | forget WORKSPACE_ID | prune
                             the workspace registry (a new path is a new workspace)
+  trust [--yes]             review and approve the sensitive settings of .msbx.yaml
   forward [--bind A] [--auto-port] [--unix P] PORT|HOST:GUEST ...
                             reach a guest TCP service from the host (loopback by default)
   forward ls | forward rm HOST_PORT|--unix P
@@ -103,6 +104,8 @@ func main() {
 		err = cmdRm(ctx, os.Args[2:])
 	case "workspace":
 		err = cmdWorkspace(ctx, os.Args[2:])
+	case "trust":
+		err = cmdTrust(ctx, os.Args[2:])
 	case "whoami":
 		err = cmdWhoami(ctx, os.Args[2:])
 	case "ls":

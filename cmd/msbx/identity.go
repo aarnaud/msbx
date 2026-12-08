@@ -17,7 +17,7 @@ func (e *vmEnv) agentsInfo(spec policy.Spec) agentsmd.Info {
 }
 
 // workspaceDoctor: per-workspace warnings of later phases (trust, identity).
-func workspaceDoctor(e *wsreg.Entry) []string { return nil }
+func workspaceDoctor(e *wsreg.Entry) []string { return trustDoctor(e) }
 
 func hostIDOrNone() string { return "- (msbx identity init)" }
 

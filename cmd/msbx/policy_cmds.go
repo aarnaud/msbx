@@ -18,6 +18,7 @@ import (
 
 	"msbx/internal/access"
 	"msbx/internal/agentsmd"
+	"msbx/internal/lockfile"
 	"msbx/internal/policy"
 	"msbx/internal/proto"
 )
@@ -228,7 +229,7 @@ func confirmPersist(target string, yes bool) error {
 func appendAllow(ws, rule string) error {
 	path := filepath.Join(ws, ".msbx.yaml")
 	var doc yaml.Node
-	b, err := os.ReadFile(path)
+	b, err := lockfile.ReadNoFollow(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -265,7 +266,7 @@ func appendAllow(ws, rule string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, out, 0o644)
+	return lockfile.WriteAtomic(path, out)
 }
 
 // cmdPolicy: show | allow RULE | log
