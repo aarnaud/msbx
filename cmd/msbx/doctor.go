@@ -202,6 +202,7 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		d.ok(name, ws+": disks (allocated/size) "+strings.Join(parts, ", "))
 	}
 	doctorWorkspaces(d, dd)
+	identityDoctor(d)
 	return d.done()
 }
 

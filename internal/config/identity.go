@@ -197,6 +197,14 @@ func resolveIdentity(f *IdentityFile) (Identity, error) {
 	if f == nil {
 		return id, nil
 	}
+	// Disabled providers keep their values (setup text, publish), unchecked.
+	if g := f.GCP; g != nil {
+		id.GCP = GCP{ProjectNumber: str(g.ProjectNumber), ProjectID: str(g.ProjectID), Pool: str(g.Pool), Provider: str(g.Provider),
+			ServiceAccount: str(g.ServiceAccount), Scopes: g.Scopes, Issuer: firstNonEmpty(str(g.Issuer), str(f.Issuer))}
+	}
+	if a := f.AWS; a != nil {
+		id.AWS = AWS{RoleARN: str(a.RoleARN), Region: str(a.Region), Audience: str(a.Audience), Issuer: firstNonEmpty(str(a.Issuer), str(f.Issuer))}
+	}
 	if g := f.GCP; g != nil && g.Enabled != nil && *g.Enabled {
 		c := GCP{Enabled: true, ProjectNumber: str(g.ProjectNumber), ProjectID: str(g.ProjectID), Pool: str(g.Pool),
 			Provider: str(g.Provider), ServiceAccount: str(g.ServiceAccount), Scopes: g.Scopes, TTL: DefaultJWTTTL,

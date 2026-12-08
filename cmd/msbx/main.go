@@ -36,6 +36,14 @@ Workspace VM (phases a-d):
   workspace ls | rename NAME | rebind WORKSPACE_ID NEW_PATH | forget WORKSPACE_ID | prune
                             the workspace registry (a new path is a new workspace)
   trust [--yes]             review and approve the sensitive settings of .msbx.yaml
+
+Cloud credentials (workload identity; off by default):
+  identity init [gcp|aws]   create this host's signing key and host_id; print the cloud-side setup
+  identity jwks | import-jwks FILE | publish aws --out DIR
+                            the public keys (JWKS), other laptops' keys, static issuer files for AWS
+  identity rotate [--activate|--retire]   key rotation with an overlap
+  identity revoke TARGET [--undo]         stop issuing credentials (workspace or vm_id)
+  identity log [--since 24h]              issuances (JSON; never tokens)
   forward [--bind A] [--auto-port] [--unix P] PORT|HOST:GUEST ...
                             reach a guest TCP service from the host (loopback by default)
   forward ls | forward rm HOST_PORT|--unix P
@@ -104,6 +112,8 @@ func main() {
 		err = cmdRm(ctx, os.Args[2:])
 	case "workspace":
 		err = cmdWorkspace(ctx, os.Args[2:])
+	case "identity":
+		err = cmdIdentity(ctx, os.Args[2:])
 	case "trust":
 		err = cmdTrust(ctx, os.Args[2:])
 	case "whoami":
