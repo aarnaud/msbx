@@ -1,0 +1,18 @@
+# Docker Hub pulls through mirror.gcr.io (Google's public pull-through
+# cache of Docker Hub): shared runner IPs hit Docker Hub's anonymous pull
+# rate limit ("toomanyrequests"). Integrity does not depend on the mirror:
+# every base image is pinned by digest (versions.env). An image the mirror
+# does not have is pulled from Docker Hub as before.
+name: dockerhub-mirror
+description: pull Docker Hub images through mirror.gcr.io (daemon; buildx gets its own config)
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        f=/etc/docker/daemon.json
+        cur=$(sudo cat "$f" 2>/dev/null || true)
+        [ -n "$cur" ] || cur='{}'
+        jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' <<<"$cur" | sudo tee "$f" >/dev/null
+        sudo systemctl restart docker
+        docker info --format '{{json .RegistryConfig.Mirrors}}'
