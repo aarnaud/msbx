@@ -62,7 +62,7 @@ type commonFlags struct {
 func (c *commonFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.workspace, "workspace", "", "workspace directory (default: git toplevel, else the current directory)")
 	fs.StringVar(&c.target, "target", "", "a registered workspace by name, workspace_id prefix or vm_id (msbx workspace ls), instead of --workspace")
-	fs.StringVar(&c.image, "image", "", "guest image (default: from .msbx.yaml, else msbx-base)")
+	fs.StringVar(&c.image, "image", "", "guest image (default: from the config, else "+config.DefaultImage+")")
 	fs.IntVar(&c.cpus, "cpus", 0, "vCPUs")
 	fs.StringVar(&c.mem, "mem", "", "memory (MiB, or 4G...)")
 	fs.StringVar(&c.runnerImage, "runner-image", dockerrt.DefaultImage, "runner image")

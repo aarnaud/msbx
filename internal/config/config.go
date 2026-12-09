@@ -142,8 +142,16 @@ func DetectHost() Host {
 	return Host{CPUs: runtime.NumCPU(), MemMiB: memTotalMiB()}
 }
 
+// DefaultImage is the guest image unless configured: msbx-base, built
+// locally on first use, in a checkout (the tests check what is in the
+// tree); release builds set the published one of their own version,
+// pinned by digest (pulled on first use, nothing to build):
+//
+//	-ldflags "-X msbx/internal/config.DefaultImage=ghcr.io/<owner>/msbx-base:<version>@sha256:<digest>"
+var DefaultImage = "msbx-base"
+
 // Defaults per the spec: cpus = clamp(host/2, 1, 4); memory 4096 MiB capped
-// at 50 % of host RAM; image msbx-base; runtime container.
+// at 50 % of host RAM; image DefaultImage; runtime container.
 func Defaults(h Host) *Config {
 	cpus := h.CPUs / 2
 	if cpus < 1 {
@@ -157,7 +165,7 @@ func Defaults(h Host) *Config {
 		mem = h.MemMiB / 2
 	}
 	c := &Config{
-		Runtime: "container", CPUs: cpus, MemoryMiB: mem, Image: "msbx-base",
+		Runtime: "container", CPUs: cpus, MemoryMiB: mem, Image: DefaultImage,
 		UpperMiB: 50 << 10, DockerMiB: 100 << 10, CacheMiB: 50 << 10, FloorMiB: 10 << 10,
 		Preset: "balanced", DNSRefusal: "refused", Registries: defaultRegistries(),
 		Home:    Home{GitIdentity: true, ClaudeState: true},

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"msbx/internal/config"
 	"msbx/internal/dockerrt"
 	"msbx/scripts"
 )
@@ -172,7 +173,7 @@ func main() {
 	case "host-setup":
 		err = hostSetup(ctx, os.Args[2:])
 	case "version", "--version":
-		fmt.Printf("msbx %s\nrunner image: %s\n", version, dockerrt.DefaultImage)
+		fmt.Printf("msbx %s\nrunner image: %s\nguest image:  %s\n", version, dockerrt.DefaultImage, config.DefaultImage)
 	case "build-kernel":
 		err = runScript(ctx, "scripts/build-kernel.sh", os.Args[2:]...)
 	case "build-runner":

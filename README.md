@@ -98,8 +98,11 @@ docs/DESIGN.md §21 for the threat model and what was verified.
 
 ## The default image
 
-`msbx-base` is built locally on first use, or with `msbx build-base`. It is a coding
-environment modelled on the agents-sandbox container:
+A release binary uses the published `ghcr.io/aarnaud/msbx-base` of its own version,
+pinned by digest and pulled on first use. A build from a checkout builds `msbx-base`
+locally on first use, or with `msbx build-base`; set
+`image: ghcr.io/aarnaud/msbx-base:latest` in your config to pull it instead (`:full` for
+every group below). It is a coding environment modelled on the agents-sandbox container:
 - Python with uv, Node LTS, Go, gh, the usual build and debug tools, and sshd;
 - Claude Code with Zed's ACP adapter, and LSPs;
 - more with `msbx build-base --with rust,docker,k8s,cloud,codex,gemini`.
@@ -188,7 +191,8 @@ Each `v*` tag publishes a GitHub release:
 
 The binary is pinned by digest to the runner image that the release's acceptance tests
 ran, `ghcr.io/<owner>/msbx-runner:<version>@sha256:…`, and pulls it on first use.
-`msbx version` shows both. `msbx host-setup` is built into the binary.
+Its default guest image is the `ghcr.io/<owner>/msbx-base:<version>@sha256:…` that
+release's CI tested. `msbx version` shows all three. `msbx host-setup` is built into the binary.
 `build-kernel` and `build-runner` still need a checkout.
 
 ## CI and the published image

@@ -40,9 +40,16 @@ cpus: 2
 # Guest RAM. Default: 4096 MiB, at most half the host's RAM.
 memory: 4G
 
-# The guest image (any OCI/Docker image). Default: msbx-base, built locally
-# on first use. A tag is resolved once and pinned in <workspace>/.msbx.lock.
+# The guest image (any OCI/Docker image). A tag is resolved once and pinned
+# in <workspace>/.msbx.lock. Default (msbx version shows it): in a release
+# binary, the published msbx-base of that release, pinned by digest and
+# pulled on first use; in a build from a checkout, msbx-base built locally
+# on first use (msbx build-base).
+# Published variants (ghcr.io/aarnaud/msbx-base): latest, full (rust,
+# docker, k8s, cloud, codex, gemini), <version>, <version>-full.
 image: msbx-base
+#image: ghcr.io/aarnaud/msbx-base:latest     # no local build in a checkout either
+#image: ghcr.io/aarnaud/msbx-base:full
 
 # A disk for /var/lib/docker in the guest (docker inside the VM).
 docker: false
