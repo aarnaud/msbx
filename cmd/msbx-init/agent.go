@@ -189,6 +189,19 @@ func (a *agent) handle(f *os.File) {
 			return
 		}
 		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Bytes: n})
+	case session.OpMount:
+		err := mountExtraRetry(a.cfg, proto.GuestMount{Tag: req.Name, Path: req.Path, ReadOnly: req.ReadOnly})
+		if err != nil {
+			_ = conn.WriteJSON(session.FrameCtrl, session.Response{Error: err.Error()})
+			return
+		}
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true})
+	case session.OpUmount:
+		if err := umountExtra(req.Path, req.Force); err != nil {
+			_ = conn.WriteJSON(session.FrameCtrl, session.Response{Error: err.Error()})
+			return
+		}
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true})
 	case session.OpPoweroff:
 		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true})
 		f.Close()

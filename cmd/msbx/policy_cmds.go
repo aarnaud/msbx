@@ -25,12 +25,16 @@ import (
 
 // controlReq sends one request to the runner's control socket.
 func controlReq(runDir string, req proto.ControlRequest, out any) error {
+	return controlReqT(runDir, req, out, 15*time.Second)
+}
+
+func controlReqT(runDir string, req proto.ControlRequest, out any, timeout time.Duration) error {
 	c, err := net.DialTimeout("unix", filepath.Join(runDir, proto.ControlSocket), 2*time.Second)
 	if err != nil {
 		return fmt.Errorf("the workspace VM is not running")
 	}
 	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
+	_ = c.SetDeadline(time.Now().Add(timeout))
 	b, _ := json.Marshal(req)
 	if _, err := c.Write(append(b, '\n')); err != nil {
 		return err

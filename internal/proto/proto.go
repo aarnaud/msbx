@@ -156,6 +156,11 @@ type ControlRequest struct {
 	SizeMiB int64  `json:"size_mib,omitempty"`
 	// set-base: the policy from the config (policy.Spec), as at a start.
 	Policy json.RawMessage `json:"policy,omitempty"`
+	// fs-add / fs-remove: an extra share (tag in Name) hot-added at Path;
+	// Force: unmount it even when busy in the guest.
+	Path     string `json:"path,omitempty"`
+	ReadOnly bool   `json:"ro,omitempty"`
+	Force    bool   `json:"force,omitempty"`
 }
 
 // PolicyReload: what set-base changed (rules as "RULE (source)").

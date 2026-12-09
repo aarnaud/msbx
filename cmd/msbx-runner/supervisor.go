@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -191,6 +192,12 @@ func (s *supervisor) control(c net.Conn) {
 		case "resize-disk":
 			resp.Error = s.resizeDisk(ctx, req.Disk, req.SizeMiB)
 			resp.OK = resp.Error == ""
+		case "fs-add":
+			resp.Error = s.fsAdd(req.Name, req.Path, req.ReadOnly)
+			resp.OK = resp.Error == ""
+		case "fs-remove":
+			resp.Error = s.fsRemove(req.Name, req.Path, req.Force)
+			resp.OK = resp.Error == ""
 		default:
 			resp.Error = "unknown op"
 		}
@@ -261,4 +268,50 @@ func (s *supervisor) resizeDisk(ctx context.Context, disk string, sizeMiB int64)
 		time.Sleep(100 * time.Millisecond)
 	}
 	return "guest resize: " + last.Error()
+}
+
+// fsAdd hot-plugs an extra share whose sidecar already listens in
+// /run/msbx/vfs (msbx mount, DESIGN.md §22), then has the guest mount it.
+func (s *supervisor) fsAdd(tag, path string, ro bool) string {
+	var l fsList
+	if err := l.Set("tag=" + tag + ",socket=" + filepath.Join("/run/msbx", proto.VfsDir, tag+".sock")); err != nil {
+		return err.Error()
+	}
+	if st, err := os.Stat(l[0].Socket); err != nil || st.Mode()&os.ModeSocket == 0 {
+		return "no sidecar listening on " + l[0].Socket
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var err error
+	for i := 0; i < 20; i++ { // a just-removed device with this id may still be ejecting
+		if err = s.api.AddFs(ctx, l[0]); err == nil || !strings.Contains(err.Error(), "Identifier") {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if err != nil {
+		return "vm.add-fs: " + err.Error()
+	}
+	if _, err := guestOp(s.vsock, session.Request{Op: session.OpMount, Name: tag, Path: path, ReadOnly: ro}, 15*time.Second); err != nil {
+		_ = s.api.RemoveDevice(ctx, tag)
+		return "guest mount: " + err.Error()
+	}
+	return ""
+}
+
+// fsRemove unmounts an extra share in the guest, then unplugs its device;
+// its virtiofsd exits once the VMM lets go of the socket.
+func (s *supervisor) fsRemove(tag, path string, force bool) string {
+	if !extraTagRe.MatchString(tag) {
+		return "invalid tag " + strconv.Quote(tag)
+	}
+	if _, err := guestOp(s.vsock, session.Request{Op: session.OpUmount, Path: path, Force: force}, 15*time.Second); err != nil {
+		return err.Error()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := s.api.RemoveDevice(ctx, tag); err != nil {
+		return "vm.remove-device: " + err.Error()
+	}
+	return ""
 }

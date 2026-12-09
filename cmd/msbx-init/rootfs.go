@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -187,6 +188,61 @@ func mountExtra(cfg *proto.GuestConfig, m proto.GuestMount) error {
 		return fmt.Errorf("mount %s on %s: %w", m.Tag, p, err)
 	}
 	return nil
+}
+
+// mountExtraRetry: a hot-added device takes a moment to appear (ACPI
+// hotplug event, PCI probe, virtio-fs "discovered new tag"); until then
+// mount fails with EINVAL ("tag not found").
+func mountExtraRetry(cfg *proto.GuestConfig, m proto.GuestMount) error {
+	var err error
+	for i := 0; i < 100; i++ {
+		if err = mountExtra(cfg, m); err == nil || !(errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOENT)) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return err
+}
+
+// umountExtra unmounts an extra share before its device is removed. A busy
+// mount (a process inside it) is refused unless force: then it is detached
+// lazily and its users get errors once the device goes.
+func umountExtra(p string, force bool) error {
+	if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" {
+		return fmt.Errorf("invalid path %q", p)
+	}
+	if !isExtraMount(p) {
+		return nil // already gone (a retried umount)
+	}
+	err := unix.Unmount(p, 0)
+	if errors.Is(err, unix.EBUSY) && force {
+		err = unix.Unmount(p, unix.MNT_DETACH)
+	}
+	if errors.Is(err, unix.EBUSY) {
+		return fmt.Errorf("%s is in use in the guest (a shell or process inside it); --force detaches it anyway", p)
+	}
+	return err
+}
+
+// isExtraMount: p is the mount point of an extra virtiofs share.
+func isExtraMount(p string) bool {
+	b, err := os.ReadFile("/proc/self/mounts")
+	if err != nil {
+		return false
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) >= 3 && f[2] == "virtiofs" && strings.HasPrefix(f[0], "msbx-x") && mountsUnescape(f[1]) == p {
+			return true
+		}
+	}
+	return false
+}
+
+// mountsUnescape: /proc/mounts writes space, tab, newline and backslash as
+// octal escapes.
+func mountsUnescape(s string) string {
+	return strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`).Replace(s)
 }
 
 // maskConfigFiles hides the workspace's msbx files from the guest behind a

@@ -97,7 +97,7 @@ dedicated uid. It runs as the container uid that **maps to the host user**:
 
 The guest user has the same uid/gid as the host user, so guest-visible
 ownership matches as well. A guest `chown` to another uid fails with EPERM;
-this is intended. Checked end to end on all three runtimes (rootless: below).
+this is intended. Checked end to end on all three runtimes (§23).
 
 **Rootless Docker (fixed 2026-12-09; it never booted before).** As uid 0,
 virtiofsd raises its default set (CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID,
@@ -1819,3 +1819,114 @@ The following are therefore from prior knowledge and must be checked before rely
 The stub servers in `test/tools/stubcloud` implement these assumptions; real cloud tests are
 not wired yet (no test project/account here).
 
+## 23. Extra shares (`mounts:`, `msbx mount`)
+
+Other host directories of the user's, shared with the guest at the same path, next to the
+workspace: a library developed alongside, shared protos. Configured with `mounts:` (applied at
+start) or added to a running VM with `msbx mount PATH` (PCI hotplug).
+
+### Shape: one sidecar per share
+```
+host dir ──bind──> sidecar (container msbx-<key>-vfs<N>, or a host-vfs namespace)
+                     msbx-runner vfs: binds <run>/vfs/msbx-xN.sock (0660, the user's group)
+                     exec virtiofsd --fd 3 --shared-dir DIR [--readonly]
+runner: cloud-hypervisor ──connects──> /run/msbx/vfs/msbx-xN.sock  (vm.create, or vm.add-fs)
+guest:  mount -t virtiofs msbx-xN DIR -o nodev,nosuid[,ro]
+```
+- **Why a sidecar.** Docker cannot add a bind mount to a running container, and pushing a
+  mount into its namespace needs host root (rootful) or rootlesskit propagation (rootless,
+  unreliable). One mechanism works at start and live, on every runtime, and the runner's
+  container spec never changes. Isolation is stricter, not looser: a sidecar sees only its
+  directory, and neither the VMM nor the workspace virtiofsd has it in its filesystem.
+- **Rejected:** sharing a parent (`~/Devs`) once and binding subdirectories in the guest (the
+  guest and its virtiofsd would see every sibling); recreating the runner and restoring a
+  snapshot (CH cannot migrate vhost-user-fs state); file sync (two copies that can conflict).
+- **Socket.** The sidecar binds the vhost-user socket itself in `<run dir>/vfs/` (0770, owned
+  by the user), mode 0660 with the user's group. The VMM already has that group (for the 0660
+  disk files), so it connects with no extra grant. Also reachable: the supervisor and the
+  workspace virtiofsd (same uid/group). Through the socket they can do what the guest can
+  already do with that share; `--readonly` is enforced by the sidecar's virtiofsd.
+- **Sidecar container** (rootful and rootless Docker): runner image, `msbx-runner vfs`,
+  `--network none`, `--cap-drop ALL`, no-new-privileges, read-only root, 256 MiB, 64 pids, the
+  host user's uid:gid (rootless: 0:0 plus SETGID+SETPCAP, which virtiofsd drops at once, §2).
+  Mounts: the directory (`:ro` for a read-only share), its `.git` read-only (below), and
+  `<run>/vfs` at `/run/msbx`. Labels `msbx.role=vfs`, `msbx.id`, `msbx.share`.
+- **host-vfs** (host mode): a new launcher subcommand in the sudoers rule. It checks its
+  paths as host-launch does (owned by SUDO_UID, no symlink, not a system location) and forces
+  the share and socket arguments. Its child gets new mount, pid, net, ipc and uts namespaces,
+  a tmpfs root with the runner filesystem read-only, the directory (and `.git` read-only),
+  `<run>/vfs` at `/run/msbx`, no `/dev/kvm` or tun, and no network but `lo`. It drops to the
+  caller's uid/gid with an empty bounding set and no_new_privs, then execs `msbx-runner vfs`.
+  `host-kill` ends a VM's sidecars too. **Needs `msbx host-setup` again** (new sudoers rule).
+- **Lifecycle.** Sidecars start before the runner, and the runner waits for their sockets
+  (10 s, with a clear error). virtiofsd exits when the VMM lets go, so a sidecar ends with
+  its VM or its device. `stop`, `rm` and the next start remove leftovers. A failed start
+  reports the sidecars' logs.
+
+### What may be shared (`internal/xmount`, the same on every runtime)
+- An existing directory, symlinks resolved, **owned by the user**. Host mode's launcher already
+  required that; one rule everywhere beats three.
+- Never: `/`; `$HOME` or a parent of it; system locations (`/etc`, `/usr`, `/var`, `/run`,
+  `/tmp`...) unless inside `$HOME` (`/var/home` hosts); the workspace, anything inside it, **or
+  a parent of it** (the parent's mount would hide the workspace in the guest);
+  `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.docker`, `~/.kube`, `~/.local`, `~/.claude`
+  and other credential or tool-state paths, msbx's data and run dirs, `$XDG_RUNTIME_DIR`,
+  anything inside or containing one; two overlapping shares. At most 8.
+- The location rules run on the path as written and again after resolution, so a refused
+  location is refused even before it exists. A configured directory that does not exist
+  is skipped with a warning (configs travel between hosts).
+- The guest init checks again: absolute and clean, not under its system directories, not
+  overlapping the workspace.
+
+### `.git` in read-write shares
+The guest could write `<share>/.git/hooks/*`, or `core.hooksPath` in `.git/config`, and the
+host's git would run it the next time the user works there. So in an rw share, `<share>/.git`
+(a directory or a worktree's `.git` file) is bound **read-only in the sidecar**, over the rw
+share. That is a real boundary: guest root cannot remount it (checked: EROFS as guest root);
+a guest-side mask would have been a speed bump. A `.git` symlink is refused. `git: rw` (or
+`--git-rw`) opts out. Residual risks, documented: a nested repository the guest creates
+deeper in the share, and the workspace itself, whose `.git` stays writable as before.
+
+### Configuration and trust
+- `mounts:` entries are a path or `{path, mode: ro|rw, git: ro|rw}`, read-only by default. They
+  add up across the user config, `.msbx.yaml` and the host workspace file (the same path:
+  the later file wins). Relative paths resolve against the workspace, and are refused in the
+  user config.
+- In `.msbx.yaml`, `mounts:` is part of the sensitive settings (`msbx trust`): a cloned
+  repository cannot pull `~/Devs/other-client` into a VM without the diff being approved.
+  Until then the last approved version applies. The host workspace file needs no approval,
+  and `msbx mount --save` writes there (YAML edited in place).
+
+### Live: `msbx mount PATH [--rw [--git-rw]] [--save]`, `msbx umount PATH [--force] [--save]`
+- **mount:** same checks, then the CLI starts a sidecar, sends `fs-add` to the supervisor,
+  and the supervisor calls `vm.add-fs` (the device is hot-plugged). The agent's `mount` op
+  then mounts it, and the share is recorded in `vms/<key>/shares.json`. The guest sees the
+  device about 2 ms after the API call ("virtio-fs: discovered new tag"); until then mount
+  returns EINVAL ("tag not found"), so the agent retries for up to 5 s. If the guest mount
+  fails, the device is removed again.
+- **umount:** the agent unmounts it, refusing while a guest process is inside (EBUSY) unless
+  `--force` (lazy detach). Then `vm.remove-device` (ACPI eject) runs and the sidecar is
+  removed (container) or exits on its own (host mode).
+- **Lifetime:** a live share lasts until the VM stops, unless `--save` makes it permanent.
+  `msbx mount ls` shows each entry: configured, shared, refused (with the reason), or live.
+- **Guest kernel:** `CONFIG_HOTPLUG_PCI` + `CONFIG_HOTPLUG_PCI_ACPI` (+8 KiB of vmlinux). CH
+  needs ACPI, which the kernel already had.
+- **Measured (rootful Docker, this host):** `msbx mount` 260 ms end to end, `msbx umount`
+  96 ms.
+
+### Tests (`test/mounts.sh`, every runtime)
+| runtime | checks | harness |
+|---|---|---|
+| rootful Docker | 39/39 | this host |
+| host mode | 39/39 | `test/images/hostharness` (rebuilt with the host-vfs sudoers rule) |
+| rootless Docker | 40/40 | `test/images/rootlessharness` (rootless dockerd in a privileged container: this environment cannot create user namespaces) |
+
+They cover:
+- ro and rw shares, including guest root against a read-only share and against `.git`;
+- ownership on the host, and host edits seen in the guest;
+- the sidecar's mounts, capabilities, network and user (container: `docker inspect`; host:
+  `/proc/<virtiofsd>/mountinfo` and `status`), and that the runner has no share mounted;
+- `mount ls`; trust gating of `.msbx.yaml` mounts; refusals, including a credential
+  directory that does not exist; `config show`;
+- live mount and umount (busy, then `--force`), `--save`;
+- no sidecar left after stop or rm.

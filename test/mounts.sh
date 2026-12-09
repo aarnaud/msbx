@@ -113,6 +113,42 @@ hostcfg "mounts:" "  - $top/libro"
 out=$("$M" config show 2>&1)
 check "config show: mounts add up across files, with their sources" bash -c "grep -q '^mounts *= \\[$top/protos (ro), $top/libro (ro)\\] *(.*/proj/.msbx.yaml + .*workspaces/$wsid.yaml)' <<<\"\$OUT\""
 
+# --- Live: msbx mount / umount on the running VM (PCI hotplug) ------------------------------
+hostcfg ""
+: > .msbx.yaml; trust_ws   # (a deleted approved file would keep its approved mounts)
+mkdir -p "$top/live/.git"; echo live > "$top/live/f"
+G true >/dev/null
+out=$("$M" mount "$top/live" --rw 2>&1)
+check "mount: shared with the running VM" has "shared read-write (.git read-only)"
+out=$(G "cat $top/live/f; echo g > $top/live/g; { echo x > $top/live/.git/h; } 2>&1")
+check "...readable and writable at once, .git read-only" bash -c 'grep -q "^live" <<<"$OUT" && grep -q "Read-only file system" <<<"$OUT"'
+check "...writes reach the host" grep -q g "$top/live/g"
+out=$("$M" mount ls)
+check "mount ls: a live share is not kept" bash -c 'grep -q "live *rw *shared until the VM stops" <<<"$OUT"'
+out=$("$M" mount "$top/live" 2>&1)
+check "the same path twice is refused" has "overlaps"
+"$M" exec -T -- sh -c "cd $top/live && sleep 30" >/dev/null 2>&1 &
+busy=$!
+sleep 2
+out=$("$M" umount "$top/live" 2>&1)
+check "umount: refused while a guest process is inside" has "in use in the guest"
+out=$("$M" umount "$top/live" --force 2>&1)
+check "umount --force: detached" has "no longer shared"
+kill $busy 2>/dev/null; wait $busy 2>/dev/null
+out=$(G "grep -c ' $top/live ' /proc/mounts")
+check "...gone from the guest" has "^0$"
+out=$(sidecars)
+check "...and its sidecar too" bash -c '[ -z "$OUT" ]'
+out=$("$M" mount "$top/live" --save 2>&1)
+check "mount --save: shared and saved" bash -c 'grep -q "shared read-only" <<<"$OUT" && grep -q "saved to" <<<"$OUT" && grep -q "$0" "'"$cfgdir/$wsid.yaml"'"' "$top/live"
+"$M" stop >/dev/null 2>&1
+out=$(G "cat $top/live/f")
+check "...and shared again after a restart" has "^live"
+out=$("$M" umount "$top/live" --save 2>&1)
+check "umount --save: removed from the host config" bash -c '! grep -q live "'"$cfgdir/$wsid.yaml"'"'
+"$M" stop >/dev/null 2>&1
+hostcfg "mounts:" "  - $top/libro"
+
 # --- Lifecycle ---------------------------------------------------------------------------
 G true >/dev/null
 "$M" stop >/dev/null 2>&1

@@ -58,6 +58,10 @@ const (
 	OpClaudeExport = "claude-export"
 	// OpSSHInfo: whether the guest sshd runs, and its host key.
 	OpSSHInfo = "ssh-info"
+	// OpMount / OpUmount: an extra share hot-added to (removed from) the
+	// running VM: virtiofs tag Name at Path (DESIGN.md §22).
+	OpMount  = "mount"
+	OpUmount = "umount"
 )
 
 // TrimResult: one filesystem trimmed.
@@ -97,6 +101,11 @@ type Request struct {
 	Subdirs []string `json:"subdirs,omitempty"`
 	// Bytes: size of the upload that follows (home-sync).
 	Bytes int64 `json:"bytes,omitempty"`
+	// mount / umount: the share's path; ReadOnly (mount); Force: detach a
+	// busy mount lazily (umount).
+	Path     string `json:"path,omitempty"`
+	ReadOnly bool   `json:"ro,omitempty"`
+	Force    bool   `json:"force,omitempty"`
 }
 
 type Info struct {

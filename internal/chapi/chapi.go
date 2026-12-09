@@ -92,6 +92,19 @@ func (c *Client) Resume(ctx context.Context) error {
 func (c *Client) ResizeDisk(ctx context.Context, id string, bytes int64) error {
 	return c.do(ctx, http.MethodPut, "vm.resize-disk", map[string]any{"id": id, "desired_size": bytes}, nil)
 }
+
+// AddFs hot-plugs a virtio-fs device (PCI hotplug; the guest kernel needs
+// CONFIG_HOTPLUG_PCI_ACPI). CH connects to the vhost-user socket at once.
+func (c *Client) AddFs(ctx context.Context, fs FsConfig) error {
+	return c.do(ctx, http.MethodPut, "vm.add-fs", fs, nil)
+}
+
+// RemoveDevice hot-unplugs a device by id (ACPI eject: completes when the
+// guest releases it).
+func (c *Client) RemoveDevice(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodPut, "vm.remove-device", map[string]string{"id": id}, nil)
+}
+
 func (c *Client) Shutdown(ctx context.Context) error {
 	return c.do(ctx, http.MethodPut, "vm.shutdown", nil, nil)
 }

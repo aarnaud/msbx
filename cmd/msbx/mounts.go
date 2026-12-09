@@ -229,7 +229,7 @@ func cmdMount(args []string) error {
 		}
 		return mountLs(args)
 	}
-	return fmt.Errorf("usage: msbx mount ls")
+	return cmdMountLive(args)
 }
 
 // mountLs: configured shares, their check result, and what the running VM has.
@@ -274,7 +274,7 @@ func mountLs(args []string) error {
 		case running[r].Path != "":
 			state, seen[r] = "shared", true
 		case vmUp:
-			state = "configured; not in the running VM (msbx restart)"
+			state = "configured; not in the running VM (msbx mount PATH, or a restart)"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", m.Path, mode, state, m.Source)
 	}
@@ -285,6 +285,9 @@ func mountLs(args []string) error {
 				mode = "rw"
 			}
 			state := "shared; no longer configured (gone at the next start)"
+			if s.Source == "msbx mount" {
+				state = "shared until the VM stops (msbx mount PATH --save keeps it)"
+			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", p, mode, state, s.Source)
 		}
 	}

@@ -47,7 +47,7 @@ where each comes from.
 
 The agent can edit `.msbx.yaml`, and so can whoever wrote the repository. So its
 sensitive settings (network policy, registries, ports, runtime, image, disks, docker,
-identity, and the image pins of `.msbx.lock`) apply only once you approved them:
+mounts, identity, and the image pins of `.msbx.lock`) apply only once you approved them:
 `msbx trust` shows the diff. Until then, the last approved version applies. Host-side
 settings for one workspace go in `~/.config/msbx/workspaces/<workspace_id>.yaml`, which
 needs no approval.
@@ -55,6 +55,25 @@ needs no approval.
 Each workspace gets a random `workspace_id` the first time msbx sees its path, and a name
 (`msbx workspace ls | rename | rebind | forget`, `msbx whoami`). A new path, a fresh clone
 or a copy is a new workspace.
+
+## Other directories next to the workspace
+
+A library you develop alongside, shared protos: share them with the VM at the same path.
+
+```sh
+msbx mount ~/Devs/mylib            # now, read-only, until the VM stops
+msbx mount ../protos --rw --save   # read-write, and at every start (host workspace config)
+msbx mount ls                      # what is configured and shared, and why not
+msbx umount ~/Devs/mylib
+```
+
+`mounts:` in the config does the same at start (see the example config). Each directory is
+served by its own sidecar that sees only it. In a read-write share, `.git` stays read-only,
+so the guest cannot plant hooks your host git would run. Your home, the workspace, its
+parents, system and credential directories (`~/.ssh`, `~/.config`...) and directories you
+do not own are refused. In `.msbx.yaml`, `mounts:` needs `msbx trust` like the other
+sensitive settings. Live mounting needs the runner image from this version (its guest
+kernel has PCI hotplug); host mode needs `msbx host-setup` again (new sudoers rule).
 
 ## Cloud credentials (workload identity)
 
