@@ -22,6 +22,7 @@ has() { grep -q -- "$1" <<<"$out"; }
 mkdir -p "$ws"; git init -q "$ws"; cd "$ws"
 wsid=$("$M" config show | awk '/^workspace_id/{print $3}')
 cleanup() {
+	rm -f .msbx.yaml # the last checks leave it invalid, which would stop rm
 	"$M" rm --purge >/dev/null 2>&1; cd /; "$M" workspace forget --yes "$wsid" >/dev/null 2>&1
 	rm -f "$cfgdir/$wsid.yaml"; [ -n "${stub_pid:-}" ] && kill "$stub_pid" 2>/dev/null; rm -rf "$ws" "$tmp"
 }
