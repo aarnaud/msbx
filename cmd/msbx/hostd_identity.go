@@ -234,7 +234,9 @@ func (s *idService) handle(st *identityState, req proto.IdentityRequest) *proto.
 			return s.gcpToken(store, st, scopes, rec)
 		})
 	case "aws-creds":
-		return s.cached("aws", awsMinLeft, func() (*proto.IdentityResponse, error) {
+		// Fresher than botocore's 15-minute advisory refresh when the
+		// session is long enough; half the lifetime otherwise.
+		return s.cached("aws", min(awsMinLeft, st.AWS.Duration/2), func() (*proto.IdentityResponse, error) {
 			return s.awsCreds(store, st, rec)
 		})
 	}
