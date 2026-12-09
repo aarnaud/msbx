@@ -39,6 +39,18 @@ func firstNonEmpty(a ...string) string {
 // hostIDs returns the container-side uid/gid that map to the host user
 // (DESIGN.md §2): the same ids on rootful Docker and Podman keep-id, 0 in a
 // rootless Docker user namespace.
+// runnerCaps: the runner's capabilities. Under rootless Docker, virtiofsd
+// runs as container root (the host user) and drops the capabilities and
+// groups it inherits itself, which needs SETPCAP for the bounding set
+// (cmd/msbx-runner: rootVirtiofsdArgs); the runner loses it with the rest
+// when it drops to its own uid.
+func runnerCaps(info *dockerrt.Info) []string {
+	if info != nil && info.Rootless {
+		return []string{"SETUID", "SETGID", "SETPCAP"}
+	}
+	return []string{"SETUID", "SETGID"}
+}
+
 func hostIDs(info *dockerrt.Info) (uid, gid int) {
 	if info.Rootless {
 		return 0, 0
@@ -396,7 +408,7 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 		Name:          "msbx-run-" + id,
 		Image:         *runnerImage,
 		RunDir:        runDir,
-		CapAdd:        []string{"SETUID", "SETGID"},
+		CapAdd:        runnerCaps(info),
 		GroupAdd:      []string{strconv.Itoa(hostGID)},
 		CPUs:          float64(*cpus),
 		MemBytes:      (*memMiB + 256) << 20,

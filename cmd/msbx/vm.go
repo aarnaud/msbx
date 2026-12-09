@@ -439,7 +439,7 @@ func (e *vmEnv) start(ctx context.Context) error {
 		Name:          containerName(e.id),
 		Image:         e.runnerImage,
 		RunDir:        e.runDir,
-		CapAdd:        []string{"SETUID", "SETGID"},
+		CapAdd:        runnerCaps(e.info),
 		GroupAdd:      []string{strconv.Itoa(hostGID)},
 		CPUs:          float64(e.cfg.CPUs),
 		MemBytes:      (e.cfg.MemoryMiB + 256) << 20,

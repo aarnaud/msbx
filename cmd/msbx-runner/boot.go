@@ -584,6 +584,16 @@ func createDisk(path string, sizeMiB int64, label string, uid, gid int) error {
 	return nil
 }
 
+// rootVirtiofsdArgs: virtiofsd running as uid 0 (rootless Docker, where
+// container root is the host user) raises CHOWN, DAC_OVERRIDE, SETUID...
+// by default, which a container without them cannot do. This empties the
+// list: virtiofsd then drops every capability, its bounding set and its
+// supplementary groups (it needs SETPCAP and SETGID for that, nothing
+// else), and serves files with the host user's own permissions, exactly
+// as it does as a plain uid under rootful Docker. Verified: CapEff,
+// CapPrm, CapBnd 0, no groups, after startup (DESIGN.md §22).
+var rootVirtiofsdArgs = []string{"--modcaps=-chown:-dac_override:-fowner:-fsetid:-setgid:-setuid:-mknod:-setfcap"}
+
 // vfsDir: container-private tmpfs (root:vmm 2750) holding the vhost-user
 // socket. The runner binds it and passes the fd to virtiofsd (--fd), so
 // virtiofsd needs no directory access at all; only the VMM can connect.
@@ -630,6 +640,9 @@ func startVirtiofsd(o bootOptions, sock string) (*child, error) {
 	}
 	if o.wsReadOnly {
 		args = append(args, "--readonly")
+	}
+	if o.hostUID == 0 {
+		args = append(args, rootVirtiofsdArgs...)
 	}
 	// Guest user <-> host-mapped ids. Identity on rootful Docker / Podman
 	// keep-id; on rootless Docker the host user is container uid 0.

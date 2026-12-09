@@ -92,12 +92,27 @@ dedicated uid. It runs as the container uid that **maps to the host user**:
 | Host runtime | uid virtiofsd runs as in the container | Host owner of created files |
 |---|---|---|
 | rootful Docker | host uid (e.g. 1000) | host user ✔ |
-| rootless Docker | 0 (container root = host user), all caps dropped | host user ✔ |
+| rootless Docker | 0 (container root = host user); virtiofsd drops every capability and group itself (below) | host user ✔ |
 | rootless Podman `--userns=keep-id` | host uid | host user ✔ |
 
 The guest user has the same uid/gid as the host user, so guest-visible
 ownership matches as well. A guest `chown` to another uid fails with EPERM;
-this is intended. (pending KVM: end-to-end check on all three runtimes.)
+this is intended. Checked end to end on all three runtimes (rootless: below).
+
+**Rootless Docker (fixed 2026-12-09; it never booted before).** As uid 0,
+virtiofsd raises its default set (CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID,
+SETUID, MKNOD, SETFCAP) and drops its supplementary groups. In the runner
+it had only SETUID/SETGID/NET_ADMIN: "can't apply the child capabilities:
+failed to sync capabilities with the kernel", and the VM never started.
+Fix: under rootless Docker, virtiofsd gets
+`--modcaps=-chown:-dac_override:-fowner:-fsetid:-setgid:-setuid:-mknod:-setfcap`
+and its container SETPCAP (the runner; an extra-share sidecar gets SETGID +
+SETPCAP and nothing else). virtiofsd then clears its capabilities, its
+bounding set and its groups at startup: measured CapEff = CapPrm = CapBnd =
+0, no groups. It serves files with the host user's own permissions, as under
+rootful Docker. The runner loses SETPCAP with the rest when it drops to
+uid 10004. Tested in `test/images/rootlessharness` (rootless dockerd 26.1,
+fuse-overlayfs, no cgroup delegation: resource limits are discarded there).
 
 ## 3. Runner container
 
@@ -1803,3 +1818,4 @@ The following are therefore from prior knowledge and must be checked before rely
     `webIdFederationData`.
 The stub servers in `test/tools/stubcloud` implement these assumptions; real cloud tests are
 not wired yet (no test project/account here).
+
