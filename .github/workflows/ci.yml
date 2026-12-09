@@ -481,7 +481,11 @@ jobs:
   release:
     # publish-base: the binary's default guest image is that release's msbx-base.
     needs: [promote, publish-base]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Explicit results: publish-base needs acceptance and base, skipped on
+    # tags, and a plain if would skip this job with them.
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
+      needs.promote.result == 'success' && needs.publish-base.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
