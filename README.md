@@ -196,7 +196,9 @@ ran, `ghcr.io/<owner>/msbx-runner:<version>@sha256:…`, and pulls it on first u
 `.github/workflows/ci.yml` runs on every push to `main` and every pull request:
 1. **check:** gofmt, `go vet`, `go test -race`.
 2. **image:** builds the binaries, the guest kernel (cached by its pins) and
-   `msbx-runner`, then verifies the image against its `SHA256SUMS`.
+   `msbx-runner` (buildx, with a Docker layer cache in the GitHub Actions cache: an
+   unchanged stage, virtiofsd's cargo build above all, is reused), then verifies the image
+   against its `SHA256SUMS`.
 3. **acceptance:** enables `/dev/kvm` on the GitHub-hosted runner and runs
    `test/run-all.sh` against that image, in container mode.
 4. **base:** builds the `msbx-base` guest image twice with `msbx build-base`: default, and

@@ -9,6 +9,9 @@ MSBX_CARGO_REGISTRY ?=
 MSBX_GOPROXY ?=
 MSBX_APT_MIRROR ?=
 RUNNER_IMAGE ?= msbx-runner:dev
+# The command that builds the runner image. CI uses buildx with a layer cache:
+#   make runner DOCKER_BUILD="docker buildx build --load --cache-from ... --cache-to ..."
+DOCKER_BUILD ?= docker build
 
 GO ?= go
 GOFLAGS_STATIC = CGO_ENABLED=0 $(GO) build -trimpath -ldflags='-s -w'
@@ -48,7 +51,7 @@ $(VIRTIOFSD_SRC):
 	mv $@.part $@
 
 runner: build/vmlinux $(VIRTIOFSD_SRC)
-	docker build -f runner/Dockerfile -t $(RUNNER_IMAGE) \
+	$(DOCKER_BUILD) -f runner/Dockerfile -t $(RUNNER_IMAGE) \
 	  --build-arg DEBIAN_IMAGE=$(DEBIAN_IMAGE) \
 	  --build-arg RUST_IMAGE=$(RUST_IMAGE) \
 	  --build-arg GOLANG_IMAGE=$(GOLANG_IMAGE) \

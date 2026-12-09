@@ -95,8 +95,24 @@ jobs:
           make kernel
       - name: binaries
         run: make build
+      # Docker layer cache for the runner image (GitHub Actions cache, like
+      # the kernel's): an unchanged stage, virtiofsd's cargo build above all,
+      # is not rebuilt. Caches are scoped by branch: a run reads its own
+      # branch's and main's, so a PR starts from main's and main after a
+      # merge from its previous run.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: expose the cache service to buildx (only actions get it otherwise)
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            for (const [k, v] of Object.entries(process.env)) {
+              if (k.startsWith('ACTIONS_') && v) core.exportVariable(k, v)
+            }
       - name: runner image
-        run: make runner RUNNER_IMAGE="$RUNNER_IMAGE"
+        run: |
+          make runner RUNNER_IMAGE="$RUNNER_IMAGE" DOCKER_BUILD="docker buildx build --load \
+            --cache-from type=gha,scope=runner \
+            --cache-to type=gha,scope=runner,mode=max,ignore-error=true"
       - name: verify the image against its manifest
         run: docker run --rm --network none --entrypoint sh "$RUNNER_IMAGE" -c 'cd /opt/msbx && sha256sum -c --quiet share/SHA256SUMS'
       - name: save image

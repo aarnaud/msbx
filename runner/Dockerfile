@@ -45,7 +45,10 @@ COPY build/cache/virtiofsd-${VIRTIOFSD_VERSION}.tar.gz src.tar.gz
 RUN echo "${VIRTIOFSD_SRC_SHA256}  src.tar.gz" | sha256sum -c - \
  && tar --strip-components=1 -xzf src.tar.gz \
  && cargo build --release --locked \
- && install -m 0755 target/release/virtiofsd /virtiofsd
+ && install -m 0755 target/release/virtiofsd /virtiofsd \
+ # Only /virtiofsd leaves this stage: drop the rest from the layer (smaller
+ # build caches, CI's included).
+ && rm -rf /src/* "${CARGO_HOME:-/usr/local/cargo}/registry"
 
 # ---------------------------------------------------------------- downloads
 FROM ${DEBIAN_IMAGE} AS fetch
