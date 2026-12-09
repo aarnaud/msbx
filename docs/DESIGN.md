@@ -1849,12 +1849,11 @@ guest:  mount -t virtiofs msbx-xN DIR -o nodev,nosuid[,ro]
 - **Sidecar container** (rootful and rootless Docker): runner image, `msbx-runner vfs`,
   `--network none`, `--cap-drop ALL`, no-new-privileges, read-only root, 256 MiB, 64 pids, the
   host user's uid:gid (rootless: 0:0 plus SETGID+SETPCAP, which virtiofsd drops at once, §2).
-  Mounts: the directory (`:ro` for a read-only share), its `.git` read-only (below), and
-  `<run>/vfs` at `/run/msbx`. Labels `msbx.role=vfs`, `msbx.id`, `msbx.share`.
+  Mounts: the directory (`:ro` for a read-only share) and `<run>/vfs` at `/run/msbx`. Labels `msbx.role=vfs`, `msbx.id`, `msbx.share`.
 - **host-vfs** (host mode): a new launcher subcommand in the sudoers rule. It checks its
   paths as host-launch does (owned by SUDO_UID, no symlink, not a system location) and forces
   the share and socket arguments. Its child gets new mount, pid, net, ipc and uts namespaces,
-  a tmpfs root with the runner filesystem read-only, the directory (and `.git` read-only),
+  a tmpfs root with the runner filesystem read-only, the directory,
   `<run>/vfs` at `/run/msbx`, no `/dev/kvm` or tun, and no network but `lo`. It drops to the
   caller's uid/gid with an empty bounding set and no_new_privs, then execs `msbx-runner vfs`.
   `host-kill` ends a VM's sidecars too. **Needs `msbx host-setup` again** (new sudoers rule).
@@ -1878,17 +1877,16 @@ guest:  mount -t virtiofs msbx-xN DIR -o nodev,nosuid[,ro]
 - The guest init checks again: absolute and clean, not under its system directories, not
   overlapping the workspace.
 
-### `.git` in read-write shares
-The guest could write `<share>/.git/hooks/*`, or `core.hooksPath` in `.git/config`, and the
-host's git would run it the next time the user works there. So in an rw share, `<share>/.git`
-(a directory or a worktree's `.git` file) is bound **read-only in the sidecar**, over the rw
-share. That is a real boundary: guest root cannot remount it (checked: EROFS as guest root);
-a guest-side mask would have been a speed bump. A `.git` symlink is refused. `git: rw` (or
-`--git-rw`) opts out. Residual risks, documented: a nested repository the guest creates
-deeper in the share, and the workspace itself, whose `.git` stays writable as before.
+### `.git` in read-write shares: writable, like the workspace
+`rw` means the whole directory, `.git` included: the point of sharing sibling repos is to
+work and commit in them from the VM. The consequence is the workspace's: the guest can write
+`.git/hooks/*` or `core.hooksPath`, which the host's git would run there. Share a repo
+read-only when that is not acceptable. A first version bound `.git` read-only in the sidecar
+(`git: rw` opted out); it was dropped: it broke the main use (commits), needed a second bind
+and its own options, and left the workspace and nested repositories open anyway.
 
 ### Configuration and trust
-- `mounts:` entries are a path or `{path, mode: ro|rw, git: ro|rw}`, read-only by default. They
+- `mounts:` entries are a path or `{path, mode: ro|rw}`, read-only by default. They
   add up across the user config, `.msbx.yaml` and the host workspace file (the same path:
   the later file wins). Relative paths resolve against the workspace, and are refused in the
   user config.
@@ -1897,7 +1895,7 @@ deeper in the share, and the workspace itself, whose `.git` stays writable as be
   Until then the last approved version applies. The host workspace file needs no approval,
   and `msbx mount --save` writes there (YAML edited in place).
 
-### Live: `msbx mount PATH [--rw [--git-rw]] [--save]`, `msbx umount PATH [--force] [--save]`
+### Live: `msbx mount PATH [--rw] [--save]`, `msbx umount PATH [--force] [--save]`
 - **mount:** same checks, then the CLI starts a sidecar, sends `fs-add` to the supervisor,
   and the supervisor calls `vm.add-fs` (the device is hot-plugged). The agent's `mount` op
   then mounts it, and the share is recorded in `vms/<key>/shares.json`. The guest sees the
@@ -1919,10 +1917,10 @@ deeper in the share, and the workspace itself, whose `.git` stays writable as be
 |---|---|---|
 | rootful Docker | 39/39 | this host |
 | host mode | 39/39 | `test/images/hostharness` (rebuilt with the host-vfs sudoers rule) |
-| rootless Docker | 40/40 | `test/images/rootlessharness` (rootless dockerd in a privileged container: this environment cannot create user namespaces) |
+| rootless Docker | 40/40 (before `.git` protection was dropped; not rerun since) | `test/images/rootlessharness` (rootless dockerd in a privileged container: this environment cannot create user namespaces) |
 
 They cover:
-- ro and rw shares, including guest root against a read-only share and against `.git`;
+- ro and rw shares, including guest root against a read-only share, and `.git` writable in an rw share;
 - ownership on the host, and host edits seen in the guest;
 - the sidecar's mounts, capabilities, network and user (container: `docker inspect`; host:
   `/proc/<virtiofsd>/mountinfo` and `status`), and that the runner has no share mounted;

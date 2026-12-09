@@ -75,15 +75,8 @@ func TestResolve(t *testing.T) {
 	if err != nil || len(sh) != 2 || len(warn) != 1 {
 		t.Fatalf("%v %v %v", sh, warn, err)
 	}
-	if sh[0].Tag != "msbx-x0" || sh[1].Tag != "msbx-x1" || sh[0].GitRO != "" {
+	if sh[0].Tag != "msbx-x0" || sh[1].Tag != "msbx-x1" || !sh[0].ReadOnly || sh[1].ReadOnly {
 		t.Errorf("%+v", sh)
-	}
-	if sh[1].GitRO != filepath.Join(home, "Devs/lib2/.git") {
-		t.Errorf("rw share's .git not protected: %+v", sh[1])
-	}
-	ms[2].GitRW = true
-	if sh, _, _ = Resolve(ms, e); sh[1].GitRO != "" {
-		t.Errorf("git: rw still protected: %+v", sh[1])
 	}
 	// Overlap.
 	if err := os.MkdirAll(filepath.Join(home, "Devs/lib/inner"), 0o755); err != nil {
@@ -92,13 +85,5 @@ func TestResolve(t *testing.T) {
 	ms = append(ms, config.Mount{Path: "~/Devs/lib/inner", ReadOnly: true, Source: "c"})
 	if _, _, err := Resolve(ms, e); err == nil || !strings.Contains(err.Error(), "overlaps") {
 		t.Errorf("overlap: %v", err)
-	}
-	// A .git symlink in an rw share is refused.
-	g := filepath.Join(home, "Devs/other/.git")
-	if err := os.Symlink("/tmp", g); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := Resolve([]config.Mount{{Path: "~/Devs/other", Source: "d"}}, e); err == nil {
-		t.Error(".git symlink accepted")
 	}
 }

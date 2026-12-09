@@ -90,9 +90,6 @@ func (e *vmEnv) startVfsContainer(ctx context.Context, i int, vdir string, s xmo
 		{Type: mount.TypeBind, Source: s.Path, Target: s.Path, ReadOnly: s.ReadOnly},
 		{Type: mount.TypeBind, Source: vdir, Target: "/run/msbx"},
 	}
-	if s.GitRO != "" {
-		binds = append(binds, mount.Mount{Type: mount.TypeBind, Source: s.GitRO, Target: s.GitRO, ReadOnly: true})
-	}
 	args := []string{"vfs", "--socket", "/run/msbx/" + xmount.SocketName(s.Tag), "--shared-dir", s.Path,
 		"--guest-uid", strconv.Itoa(guestUID), "--guest-gid", strconv.Itoa(guestGID)}
 	if s.ReadOnly {
@@ -172,9 +169,6 @@ func (h *hostRuntime) startVfs(key string, i int, vdir string, s xmount.Share) e
 		bind += ":ro"
 	}
 	args := []string{"-n", hostLauncher(), "host-vfs", "--name", name, "--index", strconv.Itoa(i), "--run-dir", vdir, "--bind", bind}
-	if s.GitRO != "" {
-		args = append(args, "--bind", s.GitRO+":ro")
-	}
 	if s.ReadOnly {
 		args = append(args, "--readonly")
 	}
@@ -261,10 +255,7 @@ func mountLs(args []string) error {
 	for _, m := range e.cfg.Mounts {
 		mode := "ro"
 		if !m.ReadOnly {
-			mode = "rw (.git ro)"
-			if m.GitRW {
-				mode = "rw"
-			}
+			mode = "rw"
 		}
 		state := "configured"
 		r, err := xmount.Check(m.Path, env)

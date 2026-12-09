@@ -37,7 +37,7 @@ Workspace VM (phases a-d):
                             the workspace registry (a new path is a new workspace)
   trust [--yes]             review and approve the sensitive settings of .msbx.yaml
   mount ls                  extra host directories shared at the same path (mounts:), and their state
-  mount PATH [--rw [--git-rw]] [--save]
+  mount PATH [--rw] [--save]
                             share a directory with the running VM now (--save: and at every start)
   umount PATH [--force] [--save]
                             stop sharing it (--force: even while in use in the guest)

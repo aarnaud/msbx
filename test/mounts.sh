@@ -57,9 +57,8 @@ check "rw share: owned by the host user" bash -c "[ \"\$(stat -c %u '$top/librw/
 echo host-edit > "$top/librw/fromhost"
 out=$(G "cat $top/librw/fromhost")
 check "rw share: host edits are seen in the guest" has "host-edit"
-out=$(G "{ echo x > $top/librw/.git/hooks/post-checkout; } 2>&1; sudo -n sh -c 'echo x >> $top/librw/.git/config' 2>&1; echo done")
-check "rw share: .git stays read-only, even for guest root" bash -c '[ "$(grep -c "Read-only file system" <<<"$OUT")" = 2 ]'
-check "...and the host's .git is untouched" bash -c "[ ! -e '$top/librw/.git/hooks/post-checkout' ] && [ \"\$(cat '$top/librw/.git/config')\" = '[core]' ]"
+G "echo x > $top/librw/.git/hooks/post-checkout" >/dev/null
+check "rw share: .git is writable like the rest (as in the workspace)" test -e "$top/librw/.git/hooks/post-checkout"
 
 # --- Isolation ---------------------------------------------------------------------------
 if ! is_host; then
@@ -67,8 +66,8 @@ if ! is_host; then
 	rundir="${MSBX_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/msbx}/$id"
 	rundir=$(realpath -m "$rundir"); rtop=$(realpath -m "$top")
 	got=$(tr ' ' '\n' <<<"${out%%|*}" | grep . | LC_ALL=C sort)
-	want=$(printf '%s\n' "$rtop/librw/.git:$rtop/librw/.git:false" "$rtop/librw:$rtop/librw:true" "$rundir/vfs:/run/msbx:true" | LC_ALL=C sort)
-	check "sidecar: only its directory, its .git (ro) and the socket dir" test "$got" = "$want"
+	want=$(printf '%s\n' "$rtop/librw:$rtop/librw:true" "$rundir/vfs:/run/msbx:true" | LC_ALL=C sort)
+	check "sidecar: only its directory and the socket dir" test "$got" = "$want"
 	[ "$got" = "$want" ] || printf 'FAIL    want: %s\nFAIL    got:  %s\n' "$(echo $want)" "$(echo $got)"
 	if docker info -f '{{.SecurityOptions}}' | grep -q rootless; then
 		# Container root is the host user; virtiofsd drops SETGID/SETPCAP itself.
@@ -82,14 +81,14 @@ fi
 if is_host; then
 	vpid=$(pgrep -f "[v]irtiofsd .*--shared-dir $top/librw")
 	out=$(sudo -n cat "/proc/$vpid/mountinfo" | awk '$5 ~ "^/home"{print $5}')
-	check "host-vfs: sees only its directory, its .git and the socket dir" bash -c "[ \"\$(sort <<<\"\$OUT\" | tr '\n' ' ')\" = '$top/librw $top/librw/.git ' ]"
+	check "host-vfs: sees only its directory and the socket dir" bash -c "[ \"\$(sort <<<\"\$OUT\" | tr '\n' ' ')\" = '$top/librw ' ]"
 	out=$(sudo -n cat "/proc/$vpid/status" | awk '/^(Uid|CapEff|CapBnd|NoNewPrivs):/{print $1, $2}'; sudo -n cat "/proc/$vpid/mountinfo" | awk '$5=="/run/msbx"{print "run", $4}'; sudo -n nsenter -t "$vpid" -n ip -o link 2>/dev/null | awk '{print "link", $2}')
 	check "host-vfs: your uid, no capabilities, no_new_privs, no network but lo" bash -c "grep -q 'Uid: $(id -u)' <<<\"\$OUT\" && grep -q 'CapEff: 0000000000000000' <<<\"\$OUT\" && grep -q 'CapBnd: 0000000000000000' <<<\"\$OUT\" && grep -q 'NoNewPrivs: 1' <<<\"\$OUT\" && grep -q 'run /$id/vfs\|run .*/vfs' <<<\"\$OUT\" && [ \"\$(grep -c ^link <<<\"\$OUT\")\" = 1 ]"
 fi
 out=$(rmounts "$id")
 check "the runner itself does not mount the shares" bash -c "! grep -q '$top/lib' <<<\"\$OUT\""
 out=$("$M" mount ls)
-check "mount ls: both shared, with their mode and source" bash -c 'grep -q "libro *ro *shared" <<<"$OUT" && grep -q "librw *rw (.git ro) *shared" <<<"$OUT" && grep -q "nope.*refused.*does not exist" <<<"$OUT"'
+check "mount ls: both shared, with their mode and source" bash -c 'grep -q "libro *ro *shared" <<<"$OUT" && grep -q "librw *rw *shared" <<<"$OUT" && grep -q "nope.*refused.*does not exist" <<<"$OUT"'
 
 # --- The workspace file: approval needed -------------------------------------------------
 "$M" stop >/dev/null 2>&1
@@ -120,13 +119,15 @@ check "config show: mounts add up across files, with their sources" bash -c "gre
 # --- Live: msbx mount / umount on the running VM (PCI hotplug) ------------------------------
 hostcfg ""
 : > .msbx.yaml; trust_ws   # (a deleted approved file would keep its approved mounts)
-mkdir -p "$top/live/.git"; echo live > "$top/live/f"
+mkdir -p "$top/live"; git init -q "$top/live"; echo live > "$top/live/f"
 G true >/dev/null
 out=$("$M" mount "$top/live" --rw 2>&1)
-check "mount: shared with the running VM" has "shared read-write (.git read-only)"
-out=$(G "cat $top/live/f; echo g > $top/live/g; { echo x > $top/live/.git/h; } 2>&1")
-check "...readable and writable at once, .git read-only" bash -c 'grep -q "^live" <<<"$OUT" && grep -q "Read-only file system" <<<"$OUT"'
+check "mount: shared with the running VM" has "shared read-write at the same path"
+out=$(G "cat $top/live/f; echo g > $top/live/g 2>&1")
+check "...readable and writable at once" has "^live"
 check "...writes reach the host" grep -q g "$top/live/g"
+G "cd $top/live && git add f && git -c user.name=t -c user.email=t@example.org commit -qm from-guest" >/dev/null
+check "...a commit from the guest lands in the host repo" bash -c "git -C '$top/live' log --format=%s | grep -q from-guest"
 out=$("$M" mount ls)
 check "mount ls: a live share is not kept" bash -c 'grep -q "live *rw *shared until the VM stops" <<<"$OUT"'
 out=$("$M" mount "$top/live" 2>&1)

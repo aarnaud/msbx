@@ -68,8 +68,8 @@ msbx umount ~/Devs/mylib
 ```
 
 `mounts:` in the config does the same at start (see the example config). Each directory is
-served by its own sidecar that sees only it. In a read-write share, `.git` stays read-only,
-so the guest cannot plant hooks your host git would run. Your home, the workspace, its
+served by its own sidecar that sees only it. A read-write share is writable as a whole,
+`.git` included, like the workspace: you can commit in several repos from the VM. Your home, the workspace, its
 parents, system and credential directories (`~/.ssh`, `~/.config`...) and directories you
 do not own are refused. In `.msbx.yaml`, `mounts:` needs `msbx trust` like the other
 sensitive settings. Live mounting needs the runner image from this version (its guest

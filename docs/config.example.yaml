@@ -133,8 +133,8 @@ ssh_keys: []
 # Other directories of yours shared with the VM, at the same path, next to
 # the workspace (a library you develop alongside, shared protos...). Each one
 # is served by its own sidecar that sees only that directory.
-# - Read-only unless mode: rw. In an rw share, <path>/.git stays read-only
-#   (the guest cannot plant hooks your host git would run) unless git: rw.
+# - Read-only unless mode: rw. An rw share is writable as a whole, .git
+#   included, like the workspace (commit in several repos from the VM).
 # - Refused: your home or a parent of it, the workspace (or inside it, or a
 #   parent of it), system locations, ~/.ssh, ~/.config and other credential
 #   directories, directories you do not own, overlapping entries.
@@ -146,8 +146,7 @@ ssh_keys: []
 mounts: []
 #  - ~/Devs/mylib                # read-only
 #  - path: ../shared-protos
-#    mode: rw                    # .git stays read-only
-#    git: ro
+#    mode: rw
 
 # --- Your home in the guest -----------------------------------------------------------
 

@@ -26,13 +26,9 @@ import (
 // Share is a checked extra share.
 type Share struct {
 	Path     string // resolved, absolute: the same path on the host and in the guest
-	ReadOnly bool
-	// GitRO: <Path>/.git, bound read-only over the rw share in the sidecar
-	// (the guest cannot plant hooks or a core.hooksPath that the host's
-	// git would run). Empty: read-only share, git: rw, or no .git.
-	GitRO  string
-	Tag    string // virtiofs tag
-	Source string // where it was configured
+	ReadOnly bool   // else all of it is writable, .git included (as the workspace)
+	Tag      string // virtiofs tag
+	Source   string // where it was configured
 }
 
 // Env: the facts the rules need.
@@ -176,11 +172,7 @@ func Resolve(ms []config.Mount, e Env) (shares []Share, warnings []string, err e
 		if err := Overlaps(r, shares); err != nil {
 			return nil, warnings, fmt.Errorf("mounts (%s): %w", m.Source, err)
 		}
-		s, err := NewShare(r, m.ReadOnly, m.GitRW, Tag(len(shares)), m.Source)
-		if err != nil {
-			return nil, warnings, fmt.Errorf("mounts (%s): %w", m.Source, err)
-		}
-		shares = append(shares, s)
+		shares = append(shares, Share{Path: r, ReadOnly: m.ReadOnly, Tag: Tag(len(shares)), Source: m.Source})
 	}
 	return shares, warnings, nil
 }
@@ -193,22 +185,6 @@ func Overlaps(r string, shares []Share) error {
 		}
 	}
 	return nil
-}
-
-// NewShare: a share of the checked directory r; an rw share's .git is
-// protected unless gitRW.
-func NewShare(r string, ro, gitRW bool, tag, source string) (Share, error) {
-	s := Share{Path: r, ReadOnly: ro, Tag: tag, Source: source}
-	if !ro && !gitRW {
-		g := filepath.Join(r, ".git")
-		if st, err := os.Lstat(g); err == nil {
-			if st.Mode()&os.ModeSymlink != 0 {
-				return s, fmt.Errorf("%s is a symlink; it cannot be protected (git: rw, or share it read-only)", g)
-			}
-			s.GitRO = g
-		}
-	}
-	return s, nil
 }
 
 // Tag: the virtiofs tag of the i-th extra share.

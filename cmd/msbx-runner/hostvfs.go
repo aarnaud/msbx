@@ -22,8 +22,8 @@ import (
 //	msbx (user) --sudo--> msbx-runner host-vfs (root, host namespaces)
 //	                         '--> msbx-runner host-vfs-child (new mount, pid, net, ipc, uts ns)
 //	                                 root = tmpfs + the runner filesystem read-only,
-//	                                 the shared directory at its path (+ its .git
-//	                                 read-only), the run dir's vfs/ at /run/msbx;
+//	                                 the shared directory at its path, the run
+//	                                 dir's vfs/ at /run/msbx;
 //	                                 no network; the caller's uid/gid, no
 //	                                 capabilities, no_new_privs
 //	                                 exec msbx-runner vfs ...
@@ -52,7 +52,7 @@ func parseHostVfs(args []string) (*vfsLaunch, error) {
 	fs.StringVar(&o.root, "root", hostRootDefault, "runner filesystem (root-owned)")
 	fs.StringVar(&o.runDir, "run-dir", "", "the VM run dir's vfs/ (sockets), mounted at /run/msbx")
 	var bl bindList
-	fs.Var(&bl, "bind", "the shared directory, then optionally its .git (read-only)")
+	fs.Var(&bl, "bind", "the shared directory (:ro for read-only)")
 	var ro bool
 	fs.BoolVar(&ro, "readonly", false, "share read-only")
 	if err := fs.Parse(args); err != nil {
@@ -74,23 +74,18 @@ func parseHostVfs(args []string) (*vfsLaunch, error) {
 	if filepath.Base(o.runDir) != "vfs" {
 		return nil, fmt.Errorf("--run-dir %s: want the run dir's vfs/", o.runDir)
 	}
-	if len(o.binds) == 0 || len(o.binds) > 2 {
-		return nil, errors.New("--bind: the shared directory, then optionally its .git")
+	if len(o.binds) != 1 {
+		return nil, errors.New("--bind: the shared directory, once")
 	}
-	for i, b := range o.binds {
-		if err := checkUserPath(b.path, uid); err != nil {
-			return nil, fmt.Errorf("--bind: %w", err)
-		}
-		if i == 0 {
-			if st, err := os.Stat(b.path); err != nil || !st.IsDir() {
-				return nil, fmt.Errorf("--bind %s: not a directory", b.path)
-			}
-			if b.ro != ro {
-				return nil, errors.New("--readonly must match the share's :ro")
-			}
-		} else if b.path != filepath.Join(o.binds[0].path, ".git") || !b.ro {
-			return nil, fmt.Errorf("--bind %s: only <share>/.git:ro may follow the share", b.path)
-		}
+	b := o.binds[0]
+	if err := checkUserPath(b.path, uid); err != nil {
+		return nil, fmt.Errorf("--bind: %w", err)
+	}
+	if st, err := os.Stat(b.path); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("--bind %s: not a directory", b.path)
+	}
+	if b.ro != ro {
+		return nil, errors.New("--readonly must match the share's :ro")
 	}
 	// What the sidecar runs is not the caller's to choose.
 	share := o.binds[0].path

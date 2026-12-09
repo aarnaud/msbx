@@ -31,7 +31,7 @@ func TestMounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Mounts) != 2 || c.Mounts[1].Path != filepath.Join(filepath.Dir(ws), "protos") || c.Mounts[1].ReadOnly || c.Mounts[1].GitRW {
+	if len(c.Mounts) != 2 || c.Mounts[1].Path != filepath.Join(filepath.Dir(ws), "protos") || c.Mounts[1].ReadOnly {
 		t.Fatalf("%+v", c.Mounts)
 	}
 	if v := c.Value("mounts"); !strings.Contains(v, "/srv/shared (ro)") || !strings.Contains(v, "protos (rw)") {
@@ -40,19 +40,19 @@ func TestMounts(t *testing.T) {
 
 	// The host workspace file needs no approval and overrides by path.
 	host := filepath.Join(t.TempDir(), "ws.yaml")
-	os.WriteFile(host, []byte("mounts:\n  - path: /srv/shared\n    mode: rw\n    git: rw\n  - ~/lib\n"), 0o644)
+	os.WriteFile(host, []byte("mounts:\n  - path: /srv/shared\n    mode: rw\n  - ~/lib\n"), 0o644)
 	c, err = LoadTrusted(h, ws, nil, &Trust{HostWorkspaceFile: host})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Mounts) != 2 || c.Mounts[0].ReadOnly || !c.Mounts[0].GitRW || c.Mounts[1].Path != "~/lib" {
+	if len(c.Mounts) != 2 || c.Mounts[0].ReadOnly || c.Mounts[1].Path != "~/lib" {
 		t.Fatalf("%+v", c.Mounts)
 	}
 
 	for _, bad := range []string{
 		"mounts:\n  - relative\n", // relative path in the user config
 		"mounts:\n  - path: /x\n    mode: rx\n",
-		"mounts:\n  - path: /x\n    git: rw\n", // git: rw on a read-only share
+		"mounts:\n  - path: /x\n    git: rw\n", // no such key
 		"mounts:\n  - ~other/x\n",
 		"mounts:\n  - /a\n  - /b\n  - /c\n  - /d\n  - /e\n  - /f\n  - /g\n  - /h\n  - /i\n",
 	} {

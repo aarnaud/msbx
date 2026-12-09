@@ -26,10 +26,9 @@ func liveMountFlags(name string, args []string) (*commonFlags, []string, map[str
 	fs := newFlagSet(name)
 	cf.register(fs)
 	b := map[string]*bool{
-		"rw":     fs.Bool("rw", false, "share read-write (default: read-only)"),
-		"git-rw": fs.Bool("git-rw", false, "with --rw: let the guest write <path>/.git too"),
-		"save":   fs.Bool("save", false, "also write it to this workspace's host config (every start)"),
-		"force":  fs.Bool("force", false, "umount: detach it even when a guest process uses it"),
+		"rw":    fs.Bool("rw", false, "share read-write (default: read-only)"),
+		"save":  fs.Bool("save", false, "also write it to this workspace's host config (every start)"),
+		"force": fs.Bool("force", false, "umount: detach it even when a guest process uses it"),
 	}
 	// Flags may follow the path.
 	var pos []string
@@ -51,10 +50,7 @@ func cmdMountLive(args []string) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("usage: msbx mount PATH [--rw [--git-rw]] [--save] | msbx mount ls")
-	}
-	if *b["git-rw"] && !*b["rw"] {
-		return errors.New("--git-rw needs --rw")
+		return errors.New("usage: msbx mount PATH [--rw] [--save] | msbx mount ls")
 	}
 	ctx := context.Background()
 	e, err := newVMEnv(ctx, cf)
@@ -73,9 +69,6 @@ func cmdMountLive(args []string) error {
 	mf := config.MountFile{Path: r}
 	if *b["rw"] {
 		mf.Mode = "rw"
-		if *b["git-rw"] {
-			mf.Git = "rw"
-		}
 	}
 	st, ierr := e.vm.Inspect(ctx, containerName(e.id))
 	if ierr != nil || !st.Running {
@@ -103,10 +96,7 @@ func cmdMountLive(args []string) error {
 	for used[xmount.Tag(i)] {
 		i++
 	}
-	s, err := xmount.NewShare(r, !*b["rw"], *b["git-rw"], xmount.Tag(i), "msbx mount")
-	if err != nil {
-		return err
-	}
+	s := xmount.Share{Path: r, ReadOnly: !*b["rw"], Tag: xmount.Tag(i), Source: "msbx mount"}
 	vdir := filepath.Join(e.runDir, proto.VfsDir)
 	if err := os.MkdirAll(vdir, 0o770); err != nil {
 		return err
@@ -140,9 +130,6 @@ func cmdMountLive(args []string) error {
 	mode := "read-only"
 	if !s.ReadOnly {
 		mode = "read-write"
-		if s.GitRO != "" {
-			mode += " (.git read-only)"
-		}
 	}
 	fmt.Printf("%s: shared %s at the same path in the guest\n", r, mode)
 	if *b["save"] {

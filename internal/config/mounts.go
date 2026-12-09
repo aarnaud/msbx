@@ -14,18 +14,23 @@ import (
 //	mounts:
 //	  - ~/Devs/mylib                # read-only
 //	  - path: ../shared-protos
-//	    mode: rw
-//	    git: ro                     # rw only: <path>/.git stays read-only (default)
+//	    mode: rw                    # everything in it, .git included
 type MountFile struct {
 	Path string `yaml:"path"`
 	Mode string `yaml:"mode,omitempty"` // ro (default) or rw
-	Git  string `yaml:"git,omitempty"`  // rw mounts: ro (default) or rw
 }
 
 func (m *MountFile) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind == yaml.ScalarNode {
 		m.Path = n.Value
 		return nil
+	}
+	if n.Kind == yaml.MappingNode { // n.Decode does not inherit KnownFields
+		for i := 0; i < len(n.Content); i += 2 {
+			if k := n.Content[i].Value; k != "path" && k != "mode" {
+				return fmt.Errorf("line %d: mounts: unknown key %q (path, mode)", n.Content[i].Line, k)
+			}
+		}
 	}
 	type plain MountFile
 	var p plain
@@ -41,20 +46,14 @@ func (m *MountFile) UnmarshalYAML(n *yaml.Node) error {
 type Mount struct {
 	Path     string // absolute or ~/...
 	ReadOnly bool
-	GitRW    bool // rw mount whose .git the guest may write too
 	Source   string
 }
 
 func (m Mount) String() string {
-	s := m.Path + " (ro)"
-	if !m.ReadOnly {
-		s = m.Path + " (rw"
-		if m.GitRW {
-			s += ", .git rw"
-		}
-		s += ")"
+	if m.ReadOnly {
+		return m.Path + " (ro)"
 	}
-	return s
+	return m.Path + " (rw)"
 }
 
 // MountsText: config show's value of mounts.
@@ -110,16 +109,6 @@ func (c *Config) applyMounts(ms []MountFile, src string) error {
 			m.ReadOnly = false
 		default:
 			return fmt.Errorf("mounts (%s): %s: mode %q is not ro or rw", src, mf.Path, mf.Mode)
-		}
-		switch mf.Git {
-		case "", "ro":
-		case "rw":
-			if m.ReadOnly {
-				return fmt.Errorf("mounts (%s): %s: git: rw needs mode: rw", src, mf.Path)
-			}
-			m.GitRW = true
-		default:
-			return fmt.Errorf("mounts (%s): %s: git %q is not ro or rw", src, mf.Path, mf.Git)
 		}
 		replaced := false
 		for i := range c.Mounts {
