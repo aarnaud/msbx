@@ -203,7 +203,7 @@ jobs:
           - variant: full
             with: rust,docker,k8s,cloud,codex,gemini
             suffix: -full
-            smoke: cargo rustc rust-analyzer docker dockerd kubectl helm kustomize gcloud az codex gemini
+            smoke: cargo rustc rust-analyzer docker dockerd kubectl helm kustomize gcloud gke-gcloud-auth-plugin az codex gemini
     permissions:
       contents: read
       packages: write
@@ -252,7 +252,7 @@ jobs:
           docker run --rm --network none --entrypoint bash -e SMOKE msbx-base -lc \
             'm=0; for t in $SMOKE; do command -v "$t" >/dev/null || { echo "missing: $t"; m=1; }; done; exit $m'
           docker run --rm --network none --entrypoint bash msbx-base -lc \
-            'kubectl version --client; helm version --short; rustc --version; docker --version; gcloud --version | head -1; az version -o tsv; codex --version; gemini --version' \
+            'kubectl version --client; helm version --short; rustc --version; docker --version; gcloud --version | head -1; gke-gcloud-auth-plugin --version; az version -o tsv; codex --version; gemini --version' \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: test/base.sh (in a VM)
         run: test/base.sh

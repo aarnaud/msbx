@@ -151,7 +151,8 @@ RUN if [ -n "${WITH_K8S}" ]; then set -eu; \
       echo "${KUSTOMIZE_SHA256}  /tmp/kustomize.tgz" | sha256sum -c -; tar -C /usr/local/bin -xzf /tmp/kustomize.tgz kustomize; rm /tmp/kustomize.tgz; \
     fi
 
-# cloud: gcloud and az from their signed apt repositories.
+# cloud: gcloud (with gke-gcloud-auth-plugin, which kubectl needs for GKE) and az from
+# their signed apt repositories.
 ARG WITH_CLOUD=""
 RUN if [ -n "${WITH_CLOUD}" ]; then set -eu; \
       install -m 0755 -d /usr/share/keyrings; \
@@ -159,7 +160,7 @@ RUN if [ -n "${WITH_CLOUD}" ]; then set -eu; \
       echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" > /etc/apt/sources.list.d/google-cloud-sdk.list; \
       curl -fsSL --retry 3 --retry-all-errors https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /usr/share/keyrings/microsoft.gpg; \
       echo "deb [signed-by=/usr/share/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/azure-cli bookworm main" > /etc/apt/sources.list.d/azure-cli.list; \
-      apt-get update; apt-get install -y --no-install-recommends google-cloud-cli azure-cli; \
+      apt-get update; apt-get install -y --no-install-recommends google-cloud-cli google-cloud-cli-gke-gcloud-auth-plugin azure-cli; \
       rm -rf /var/lib/apt/lists/*; \
     fi
 
