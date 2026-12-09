@@ -97,6 +97,42 @@ func TestBuild(t *testing.T) {
 	}
 }
 
+// home.claude_credentials: the login goes whether it is listed on its own,
+// inside ~/.claude, or not at all; without the option it never does.
+func TestClaudeCredentials(t *testing.T) {
+	home := t.TempDir()
+	write(t, home, ".claude/.credentials.json", `{"claudeAiOauth":{"accessToken":"sk-ant-oat01-xxxxxxxxxxxxxxxxxxxx"}}`, 0o600)
+	write(t, home, ".claude/skills/s/SKILL.md", "# s\n", 0o644)
+	for _, tc := range []struct {
+		files []string
+		opt   bool
+		sent  bool
+	}{
+		{[]string{"~/.claude/.credentials.json"}, true, true},
+		{[]string{"~/.claude"}, true, true},
+		{[]string{"~/.claude/skills"}, true, true},
+		{nil, true, true},
+		{[]string{"~/.claude/.credentials.json"}, false, false},
+		{[]string{"~/.claude"}, false, false},
+	} {
+		p, err := Build(home, config.Home{Files: tc.files, ClaudeCredentials: tc.opt}, "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent := false
+		for _, e := range p.Entries {
+			sent = sent || e == "claude/.credentials.json"
+		}
+		refused := false
+		for _, r := range p.Refused {
+			refused = refused || r.Path == "~/.claude/.credentials.json"
+		}
+		if sent != tc.sent || (tc.opt && refused) {
+			t.Errorf("files %v, claude_credentials %v: sent %v, refused %v (%v)", tc.files, tc.opt, sent, refused, p.Refused)
+		}
+	}
+}
+
 func TestSymlinkedItemRefused(t *testing.T) {
 	home := t.TempDir()
 	write(t, home, "real/x", "1", 0o644)

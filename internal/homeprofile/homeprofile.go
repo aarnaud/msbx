@@ -262,7 +262,11 @@ func Build(home string, h config.Home, gitName, gitEmail, workspace string) (*Pr
 		return "home/" + rel
 	}
 	addFile := func(rel string, fi fs.FileInfo) error {
-		if rel == ".claude/"+ClaudeCredentials && h.ClaudeCredentials && fi.Size() < 64<<10 {
+		if rel == ".claude/"+ClaudeCredentials && h.ClaudeCredentials {
+			if fi.Size() >= 64<<10 {
+				refuse(rel, "your Claude login, but larger than 64 KiB")
+				return nil
+			}
 			b, err := os.ReadFile(filepath.Join(home, rel))
 			if err != nil {
 				refuse(rel, err.Error())
@@ -339,12 +343,12 @@ func Build(home string, h config.Home, gitName, gitEmail, workspace string) (*Pr
 			refuse(rel, err.Error())
 			return nil
 		}
+		if fi.Mode().IsRegular() {
+			return addFile(rel, fi) // checks secretPath itself, after the opt-ins
+		}
 		if why := secretPath(rel); why != "" {
 			refuse(rel, why)
 			return nil
-		}
-		if fi.Mode().IsRegular() {
-			return addFile(rel, fi)
 		}
 		if !fi.IsDir() {
 			refuse(rel, "not a regular file or directory")
@@ -423,6 +427,13 @@ func Build(home string, h config.Home, gitName, gitEmail, workspace string) (*Pr
 	}
 	for _, item := range h.Files {
 		if err := addItem(item, false); err != nil {
+			return nil, err
+		}
+	}
+	// home.claude_credentials sends the login whether or not home.files
+	// lists it (or ~/.claude).
+	if h.ClaudeCredentials && !seen["claude/"+ClaudeCredentials] {
+		if err := addItem("~/.claude/"+ClaudeCredentials, false); err != nil {
 			return nil, err
 		}
 	}
