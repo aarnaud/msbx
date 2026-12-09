@@ -249,7 +249,7 @@ func gcpEmail(st *identityState) string {
 	if st.GCP.ServiceAccount != "" {
 		return st.GCP.ServiceAccount
 	}
-	return "msbx-" + st.WorkspaceID[:12] + "@federated.msbx.invalid"
+	return "msbx-" + st.WorkspaceID[:12] + "@federated.msbx.internal"
 }
 
 // cached returns a credential with more than minLeft left, refreshing it

@@ -101,7 +101,7 @@ creds.refresh(Request())
 print("python", type(creds).__name__, project, creds.service_account_email, t1[:9], creds.token[:9], creds.valid)
 EOF'
 out=$(G "$a" "$py" 2>&1)
-check "Python google-auth: compute credentials, project, token, refresh ($(grep ^python <<<"$out"))" bash -c 'grep -q "^python Credentials msbx-test-proj msbx-.*@federated.msbx.invalid ya29.fed. ya29.fed. True" <<<"$OUT" && grep -q "expired True" <<<"$OUT"'
+check "Python google-auth: compute credentials, project, token, refresh ($(grep ^python <<<"$out"))" bash -c 'grep -q "^python Credentials msbx-test-proj msbx-.*@federated.msbx.internal ya29.fed. ya29.fed. True" <<<"$OUT" && grep -q "expired True" <<<"$OUT"'
 gocode='package main
 import ("fmt"; "cloud.google.com/go/compute/metadata")
 func main() {
@@ -115,7 +115,7 @@ $gocode
 EOF
 [ -f go.mod ] || { go mod init gom >/dev/null 2>&1; go get cloud.google.com/go/compute/metadata >/dev/null 2>&1; }
 go run . 2>&1" 2>&1)
-check "Go compute/metadata: OnGCE, project, email, token ($(grep ^go <<<"$out" | head -1))" has "^go true msbx-test-proj msbx-.*@federated.msbx.invalid true"
+check "Go compute/metadata: OnGCE, project, email, token ($(grep ^go <<<"$out" | head -1))" has "^go true msbx-test-proj msbx-.*@federated.msbx.internal true"
 out=$(G "$a" "set -e; mkdir -p /tmp/nm && cd /tmp/nm && { [ -d node_modules/gcp-metadata ] || npm install --silent gcp-metadata >/dev/null 2>&1; }
 node -e \"const m=require('gcp-metadata'); (async()=>{ const ok=await m.isAvailable(); const p=await m.project('project-id'); const t=await m.instance('service-accounts/default/token'); console.log('node', ok, p, t.token_type, t.access_token.slice(0,9)); })().catch(e=>{console.log('node error', e.message); process.exit(1)})\"" 2>&1)
 check "Node gcp-metadata: available, project, token ($(grep ^node <<<"$out"))" has "^node true msbx-test-proj Bearer ya29.fed."

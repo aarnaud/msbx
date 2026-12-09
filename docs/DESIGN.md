@@ -1682,7 +1682,10 @@ guest SDK ──http 169.254.169.254:80 / 169.254.170.2:80──▶ nat (tap sid
     `project/numeric-project-id`.
   - `identity` (ID tokens) is not implemented (404).
 - Federated principal without a service account: the email served is
-  `msbx-<short id>@federated.msbx.invalid` (the principal has none; libraries only display it).
+  `msbx-<short id>@federated.msbx.internal` (the principal has none; libraries only display it,
+  and IAM never sees it: bindings name the principal, `principal://…/subject/msbx:<host_id>:<workspace_id>`,
+  or `principalSet://…/attribute.workspace_id/<workspace_id>`). `.internal` (ICANN, 2024) is never
+  delegated publicly; `.invalid` read as an error in `gcloud auth list`.
 - Exchange: `POST sts.googleapis.com/v1/token` (RFC 8693 form: `token-exchange`,
   `subject_token_type=…:jwt`, `requested_token_type=…:access_token`, the audience, the
   scopes).
