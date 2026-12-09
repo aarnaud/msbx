@@ -48,6 +48,9 @@ rules:
   - auth.docker.io:443
   - production.cloudflare.docker.com:443
   - production.cloudfront.docker.com:443   # Docker Hub blobs are also served from CloudFront
+  # ...and from Docker's own S3 bucket (seen in CI, 2026-12; not in Docker's
+  # documented allowlist). A virtual-hosted bucket name: that bucket only.
+  - docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
   - ghcr.io:443
   - pkg-containers.githubusercontent.com:443
   - quay.io:443
