@@ -65,7 +65,11 @@ check "...and the host's .git is untouched" bash -c "[ ! -e '$top/librw/.git/hoo
 if ! is_host; then
 	out=$(docker inspect -f '{{range .Mounts}}{{.Source}}:{{.Destination}}:{{.RW}} {{end}}|{{.HostConfig.NetworkMode}}|{{.HostConfig.CapDrop}}|{{.HostConfig.CapAdd}}|{{.HostConfig.ReadonlyRootfs}}|{{.Config.User}}' "msbx-$id-vfs1" 2>&1)
 	rundir="${MSBX_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/msbx}/$id"
-	check "sidecar: only its directory, its .git (ro) and the socket dir" bash -c "[ \"\$(tr ' ' '\n' <<<\"\${OUT%%|*}\" | grep . | sort | tr '\n' ' ')\" = '$top/librw/.git:$top/librw/.git:false $top/librw:$top/librw:true $rundir/vfs:/run/msbx:true ' ]"
+	rundir=$(realpath -m "$rundir"); rtop=$(realpath -m "$top")
+	got=$(tr ' ' '\n' <<<"${out%%|*}" | grep . | LC_ALL=C sort)
+	want=$(printf '%s\n' "$rtop/librw/.git:$rtop/librw/.git:false" "$rtop/librw:$rtop/librw:true" "$rundir/vfs:/run/msbx:true" | LC_ALL=C sort)
+	check "sidecar: only its directory, its .git (ro) and the socket dir" test "$got" = "$want"
+	[ "$got" = "$want" ] || printf 'FAIL    want: %s\nFAIL    got:  %s\n' "$(echo $want)" "$(echo $got)"
 	if docker info -f '{{.SecurityOptions}}' | grep -q rootless; then
 		# Container root is the host user; virtiofsd drops SETGID/SETPCAP itself.
 		check "sidecar: no network, only SETGID+SETPCAP, read-only root, container root (= the host user)" has "|none|\[ALL\]|\[\(CAP_\)\?SETGID \(CAP_\)\?SETPCAP\]|true|0:0"
