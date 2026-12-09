@@ -5,14 +5,20 @@
 #               against the image built above
 #   base        the msbx-base guest images, default and full (every --with
 #               group), each built with `msbx build-base` and run through
-#               test/base.sh on a KVM runner; on main and v* tags pushed to
-#               GHCR as an immutable sha-<commit>[-full] candidate
-#   publish     push that same image to GHCR (main and v* tags only), with a
-#               build provenance attestation
-#   publish-base  once acceptance and base pass: the moving tags (latest, full,
-#               <version>[-full]) on those candidates, with attestations
+#               test/base.sh on a KVM runner; on main pushed to GHCR as an
+#               immutable sha-<commit>[-full] candidate
+#   publish     main: push that same image to GHCR (latest, main,
+#               sha-<commit>), with a build provenance attestation
+#   promote     v* tags: nothing is rebuilt or retested. It waits for the
+#               main run of the tagged commit, requires it to have passed,
+#               and puts the version tags on the images that run published
+#               (same digests)
+#   publish-base  the moving tags on the msbx-base candidates (main: latest,
+#               full; v* tags: <version>[-full], <x.y>[-full]), with
+#               attestations
 #   release     v* tags: the msbx binary (pinned to that image by digest),
 #               SHA256SUMS and provenance, as a GitHub release
+# A tag can only release a commit that passed CI on main: tag main's commits.
 # Actions are pinned by commit SHA (the tag is in the comment), like every
 # other pin in this repository (versions.env).
 name: ci
@@ -36,6 +42,7 @@ env:
 
 jobs:
   check:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -58,6 +65,7 @@ jobs:
 
   image:
     needs: check
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -106,6 +114,7 @@ jobs:
 
   acceptance:
     needs: image
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -157,6 +166,7 @@ jobs:
 
   base:
     needs: image
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -175,7 +185,7 @@ jobs:
       contents: read
       packages: write
     env:
-      PUSH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -255,7 +265,7 @@ jobs:
 
   publish:
     needs: acceptance
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -283,8 +293,6 @@ jobs:
         with:
           images: ${{ steps.name.outputs.image }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
             type=ref,event=branch
             type=sha,format=long
             type=raw,value=latest,enable={{is_default_branch}}
@@ -322,9 +330,73 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
+  promote:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    # The main run may still be going (base takes up to 2 h).
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    outputs:
+      image: ${{ steps.tag.outputs.image }}
+      digest: ${{ steps.tag.outputs.digest }}
+    steps:
+      - name: wait for the main run of this commit; it must have passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          q="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push"
+          while :; do
+            runs=$(gh api "$q" --jq '.workflow_runs[] | "\(.status) \(.conclusion) \(.html_url)"')
+            if grep -q '^completed success ' <<<"$runs"; then
+              echo "Tested on main: $(awk '$1 == "completed" && $2 == "success" {print $3; exit}' <<<"$runs")" | tee -a "$GITHUB_STEP_SUMMARY"
+              break
+            fi
+            if [ -z "$runs" ]; then
+              echo "::error::$GITHUB_SHA has no CI run on main. Tag a commit of main (pushed, and passed)."
+              exit 1
+            fi
+            if ! grep -qv '^completed ' <<<"$runs"; then
+              echo "::error::CI on main did not pass for $GITHUB_SHA:"; echo "$runs"
+              echo "Re-run it (or fix main), then push the tag again."
+              exit 1
+            fi
+            echo "main run still going: $runs"; sleep 60
+          done
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: version tags on the runner image main published
+        id: tag
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          image="ghcr.io/${OWNER,,}/msbx-runner"
+          src="$image:sha-$GITHUB_SHA"
+          digest=$(docker buildx imagetools inspect "$src" --format '{{json .Manifest}}' | jq -r .digest)
+          case "$digest" in sha256:*) ;; *) echo "::error::no $src (did publish run on main?)" >&2; exit 1 ;; esac
+          ver=${GITHUB_REF_NAME#v}
+          tags=("$ver")
+          # x.y only for final releases (not -rc style tags).
+          case "$ver" in *-*) ;; *) tags+=("$(cut -d. -f1,2 <<<"$ver")") ;; esac
+          for t in "${tags[@]}"; do
+            docker buildx imagetools create -t "$image:$t" "$src@$digest"
+            echo "Tagged $image:$t -> $digest (its provenance: the main run)" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
   publish-base:
-    needs: [acceptance, base]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [acceptance, base, promote]
+    # main: after its own tests; v* tags: after promote (which checked main's run).
+    if: >-
+      !cancelled() && github.event_name == 'push' && (
+        (github.ref == 'refs/heads/main' && needs.acceptance.result == 'success' && needs.base.result == 'success') ||
+        (startsWith(github.ref, 'refs/tags/v') && needs.promote.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -376,7 +448,7 @@ jobs:
           push-to-registry: true
 
   release:
-    needs: publish
+    needs: promote
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -394,10 +466,10 @@ jobs:
       - name: build the release binary
         env:
           TAG: ${{ github.ref_name }}
-          IMAGE: ${{ needs.publish.outputs.image }}
-          DIGEST: ${{ needs.publish.outputs.digest }}
+          IMAGE: ${{ needs.promote.outputs.image }}
+          DIGEST: ${{ needs.promote.outputs.digest }}
         run: |
-          case "$DIGEST" in sha256:*) ;; *) echo "no image digest from publish" >&2; exit 1 ;; esac
+          case "$DIGEST" in sha256:*) ;; *) echo "no image digest from promote" >&2; exit 1 ;; esac
           ver=${TAG#v}
           # The image this exact release was tested with, pinned by digest.
           ref="$IMAGE:$ver@$DIGEST"
