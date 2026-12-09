@@ -13,6 +13,8 @@ import (
 	"msbx/internal/lockfile"
 	"msbx/internal/workspace"
 	"msbx/internal/wsreg"
+
+	"golang.org/x/sys/unix"
 )
 
 // Workspace registry integration (DESIGN.md §20): workspace_id, name,
@@ -32,7 +34,9 @@ func registerWorkspace(ctx context.Context, vm vmRuntime, dd, ws, hint string) (
 	if created && e.LegacyID != "" {
 		fmt.Fprintf(os.Stderr, "msbx: registered %s as workspace %s (%s), migrated from v3 id %s\n", ws, e.Short(), e.Name, e.LegacyID)
 	}
-	if e.Key != e.Short() && vm != nil {
+	// Not running, as far as this runtime knows, and no VM of any runtime
+	// (container or host mode, another Docker daemon) has its disks open.
+	if e.Key != e.Short() && vm != nil && !disksInUse(dd, e.Key) {
 		if st, err := vm.Inspect(ctx, containerName(e.Key)); errors.Is(err, dockerrt.ErrNoContainer) || (err == nil && !st.Running) {
 			if err == nil {
 				_ = vm.Remove(ctx, st.ID) // stopped runner of the old key
@@ -64,6 +68,34 @@ func legacyDirsExist(dd, key string) bool {
 // migrateDirs renames vms/<old> and cache/<old> to <new> and leaves
 // symlinks old -> new, so a downgraded msbx still finds the disks (it
 // derives the old id from the path).
+// disksInUse: a VM holds one of this key's disk files open. cloud-hypervisor
+// takes an OFD lock on the whole of each disk; F_OFD_GETLK sees it from any
+// process on the host, whichever runtime or Docker daemon started the VM.
+func disksInUse(dd, key string) bool {
+	for _, d := range []string{"vms", "cache"} {
+		ms, _ := filepath.Glob(filepath.Join(dd, d, key, "*.ext4"))
+		for _, m := range ms {
+			if fileLocked(m) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func fileLocked(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	lk := unix.Flock_t{Type: unix.F_WRLCK, Whence: 0, Start: 0, Len: 0}
+	if err := unix.FcntlFlock(f.Fd(), unix.F_OFD_GETLK, &lk); err != nil {
+		return false
+	}
+	return lk.Type != unix.F_UNLCK
+}
+
 func migrateDirs(dd, oldKey, newKey string) error {
 	for _, d := range []string{"vms", "cache"} {
 		src, dst := filepath.Join(dd, d, oldKey), filepath.Join(dd, d, newKey)
