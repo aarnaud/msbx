@@ -405,6 +405,10 @@ func (e *vmEnv) start(ctx context.Context) error {
 	if spec, err := effectiveSpec(e.cfg, e.vmDir); err == nil {
 		gcfg.AgentsMD = agentsmd.Render(e.agentsInfo(spec))
 	}
+	idArgs, err := e.identitySetup(vmID, &gcfg)
+	if err != nil {
+		return err
+	}
 	var extraNets []string
 	if e.cfg.Registries.Enabled {
 		if err := registry.SaveRequest(e.vmDir, e.cfg.Registries); err != nil {
@@ -463,7 +467,7 @@ func (e *vmEnv) start(ctx context.Context) error {
 			"--cpus", strconv.Itoa(e.cfg.CPUs), "--mem", strconv.FormatInt(e.cfg.MemoryMiB, 10),
 			"--timeout", "30s",
 			"--guest-config", string(gcfgJSON),
-		}, append(e.dockerArgs(), netArgs...)...),
+		}, append(append(e.dockerArgs(), netArgs...), idArgs...)...),
 	})
 	if err != nil {
 		return err

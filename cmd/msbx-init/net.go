@@ -251,3 +251,44 @@ func addDefaultRoute6(ifindex int32, gw netip.Addr) error {
 	}
 	return nil
 }
+
+// identityRoutes: a /32 route via the gateway for each credential endpoint
+// address (169.254.169.254, 169.254.170.2), so link-local handling in the
+// guest never makes them on-link.
+func identityRoutes(cmdline string, addrs []string) {
+	if len(addrs) == 0 {
+		return
+	}
+	c, err := parseNetCmdline(cmdline)
+	if err != nil || !c.gw4.IsValid() {
+		return
+	}
+	for _, a := range addrs {
+		ip, err := netip.ParseAddr(a)
+		if err != nil || !ip.Is4() {
+			continue
+		}
+		if err := addHostRoute4("eth0", ip, c.gw4); err != nil {
+			logf("route %s: %v", a, err)
+		}
+	}
+}
+
+func addHostRoute4(dev string, dst, gw netip.Addr) error {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	devb := append([]byte(dev), 0)
+	rt := rtentry{flags: unix.RTF_UP | unix.RTF_GATEWAY | unix.RTF_HOST, metric: 0, dev: uintptr(unsafe.Pointer(&devb[0]))}
+	rt.dst.Family, rt.genmask.Family, rt.gateway.Family = unix.AF_INET, unix.AF_INET, unix.AF_INET
+	rt.dst.Addr = dst.As4()
+	rt.genmask.Addr = [4]byte{255, 255, 255, 255}
+	rt.gateway.Addr = gw.As4()
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), unix.SIOCADDRT, uintptr(unsafe.Pointer(&rt)))
+	if errno != 0 && errno != unix.EEXIST {
+		return errno
+	}
+	return nil
+}

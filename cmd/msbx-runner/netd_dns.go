@@ -141,6 +141,17 @@ func (d *netd) answer(q []byte, maxSize int) []byte {
 	if !d.dnsRate.allow() {
 		return fail(dnsmessage.RCodeRefused, edeProhibited, "msbx: DNS query rate limit", ev)
 	}
+	if a, ok := d.localNames[name]; ok {
+		// metadata.google.internal: the local endpoint, nothing upstream.
+		_ = b.StartQuestions()
+		_ = b.Question(qq)
+		_ = b.StartAnswers()
+		if qq.Class == dnsmessage.ClassINET && qq.Type == dnsmessage.TypeA {
+			_ = b.AResource(dnsmessage.ResourceHeader{Name: qq.Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: a.As4()})
+		}
+		out, _ := b.Finish()
+		return out
+	}
 	if !d.pol.NameAllowed(name) {
 		rc := dnsmessage.RCodeRefused
 		if d.nxdom {

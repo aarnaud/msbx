@@ -54,7 +54,7 @@ table inet msbx {
 		iifname "{{TAP}}" ip daddr {{TAP4}} udp dport 53 redirect to :{{DNS}}
 		iifname "{{TAP}}" ip daddr {{TAP4}} tcp dport 53 redirect to :{{DNS}}
 		iifname "{{TAP}}" ip daddr {{TAP4}} tcp dport {{FRONT}} accept
-		iifname "{{TAP}}" meta nfproto ipv4 meta l4proto tcp redirect to :{{PROXY}}
+{{IDNAT}}		iifname "{{TAP}}" meta nfproto ipv4 meta l4proto tcp redirect to :{{PROXY}}
 	}
 	chain guest_in {
 		type filter hook prerouting priority filter; policy accept;
@@ -62,7 +62,7 @@ table inet msbx {
 		iifname != "{{TAP}}" ip6 daddr {{TAP6}} drop
 		iifname != "{{TAP}}" accept
 		ct state established,related accept
-		ip daddr {{TAP4}} tcp dport { {{PROXY}}, {{DNS}}, {{FRONT}} } accept
+		ip daddr {{TAP4}} tcp dport { {{PROXY}}, {{DNS}}, {{FRONT}}{{IDPORTS}} } accept
 		ip daddr {{TAP4}} udp dport {{DNS}} accept
 		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
 		limit rate 50/second burst 100 packets log group {{NFLOG}} prefix "guest"
@@ -90,8 +90,31 @@ table inet msbx {
 }
 `
 
-func ruleset() string {
-	r := strings.NewReplacer(
+// identityOpts: which credential endpoints this VM serves (v4). Their
+// addresses exist only as nat rules on the tap side: the guest's TCP to
+// <addr>:80 is redirected to netd on the tap address, before the proxy
+// (and its link-local protection) would see it. Without the provider, the
+// address goes to the proxy like any other and is refused.
+type identityOpts struct{ gcp, aws bool }
+
+const (
+	gcpMetadataIP   = "169.254.169.254"
+	awsCredentialIP = "169.254.170.2"
+	gcpMetadataPort = 15080 // netd, on the tap address
+	awsCredPort     = 15081
+)
+
+func ruleset(ids identityOpts) string {
+	var nat, ports string
+	if ids.gcp {
+		nat += fmt.Sprintf("\t\tiifname \"%s\" ip daddr %s tcp dport 80 redirect to :%d\n", tapName, gcpMetadataIP, gcpMetadataPort)
+		ports += fmt.Sprintf(", %d", gcpMetadataPort)
+	}
+	if ids.aws {
+		nat += fmt.Sprintf("\t\tiifname \"%s\" ip daddr %s tcp dport 80 redirect to :%d\n", tapName, awsCredentialIP, awsCredPort)
+		ports += fmt.Sprintf(", %d", awsCredPort)
+	}
+	r := strings.NewReplacer("{{IDNAT}}", nat, "{{IDPORTS}}", ports,
 		"{{TAP}}", tapName, "{{TAP4}}", tapIP4, "{{TAP6}}", tapIP6,
 		"{{DNS}}", fmt.Sprint(dnsPort), "{{PROXY}}", fmt.Sprint(proxyPort),
 		"{{PROXYUID}}", fmt.Sprint(uidProxy), "{{NFLOG}}", fmt.Sprint(nflogGroup),
@@ -114,7 +137,7 @@ func run(name string, args ...string) error {
 // attach without capabilities), addresses it, loads the ruleset and opens
 // the NFLOG socket. Any failure aborts the boot: the guest never runs with a
 // half-configured network.
-func setupNetwork() (nflogFD int, err error) {
+func setupNetwork(ids identityOpts) (nflogFD int, err error) {
 	if b, _ := os.ReadFile("/proc/sys/net/ipv4/ip_forward"); strings.TrimSpace(string(b)) != "0" {
 		return -1, fmt.Errorf("ip_forward is enabled in the runner netns; refusing to start")
 	}
@@ -130,7 +153,7 @@ func setupNetwork() (nflogFD int, err error) {
 		}
 	}
 	cmd := exec.Command("nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(ruleset())
+	cmd.Stdin = strings.NewReader(ruleset(ids))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return -1, fmt.Errorf("nft: %v: %s", err, out)
 	}
@@ -140,7 +163,7 @@ func setupNetwork() (nflogFD int, err error) {
 // startNetd runs netd as the proxy uid, no capabilities, with the NFLOG
 // socket as fd 3 and a readiness pipe as fd 4 (netd closes it once its
 // listeners are up: the runner cannot look into netd's private directory).
-func startNetd(policyJSON string, nxdomain bool, nflogFD int, registryUpstream string) (*child, <-chan struct{}, error) {
+func startNetd(policyJSON string, nxdomain bool, nflogFD int, registryUpstream string, ids identityOpts) (*child, <-chan struct{}, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, err
@@ -151,6 +174,15 @@ func startNetd(policyJSON string, nxdomain bool, nflogFD int, registryUpstream s
 	}
 	if registryUpstream != "" {
 		args = append(args, "--registry-upstream", registryUpstream)
+	}
+	if ids.gcp || ids.aws {
+		args = append(args, "--identity-sock", "/run/msbx/identity.sock")
+	}
+	if ids.gcp {
+		args = append(args, "--identity-gcp")
+	}
+	if ids.aws {
+		args = append(args, "--identity-aws")
 	}
 	cmd := exec.Command(self, args...)
 	c := &child{cmd: cmd, done: make(chan struct{})}

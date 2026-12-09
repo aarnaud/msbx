@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	osuser "os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,7 +15,9 @@ import (
 	"msbx/internal/agentsmd"
 	"msbx/internal/config"
 	"msbx/internal/identity"
+	"msbx/internal/mdserver"
 	"msbx/internal/policy"
+	"msbx/internal/proto"
 	"msbx/internal/wsreg"
 )
 
@@ -495,4 +498,67 @@ func identityDoctor(d *doctor) {
 	if c, err := config.Load(config.DetectHost(), "", nil); err == nil && (c.Identity.GCP.Enabled || c.Identity.AWS.Enabled) {
 		d.warn("identity", "enabled in "+config.UserConfigPath()+": every workspace gets cloud credentials (prefer ~/.config/msbx/workspaces/<workspace_id>.yaml)")
 	}
+}
+
+// runnerProxyUID: netd's uid in the runner (msbx-runner's uidProxy), the
+// only peer the identity socket serves.
+const runnerProxyUID = 10003
+
+// identitySetup, at every VM start: hand the host daemon this VM's
+// identity state (it signs and exchanges), and return the runner flags
+// and the guest's env and routes. Nothing secret goes to the runner or
+// the guest.
+func (e *vmEnv) identitySetup(vmID string, g *proto.GuestConfig) ([]string, error) {
+	id := e.cfg.Identity
+	if !id.GCP.Enabled && !id.AWS.Enabled {
+		return nil, nil
+	}
+	st, err := identityStore()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := st.Load(); err != nil {
+		fmt.Fprintf(os.Stderr, "msbx: warning: identity is enabled but %v; cloud credentials are disabled for this VM\n", err)
+		return nil, nil
+	}
+	if probs := st.Check(); len(probs) > 0 {
+		fmt.Fprintf(os.Stderr, "msbx: warning: identity key problem (%s); cloud credentials are disabled for this VM (msbx doctor)\n", strings.Join(probs, "; "))
+		return nil, nil
+	}
+	hd, err := ensureHostd(e.id, e.runDir)
+	if err != nil {
+		return nil, fmt.Errorf("identity: %w", err)
+	}
+	user := "user"
+	if u, err := osuser.Current(); err == nil {
+		user = u.Username
+	}
+	peer := runnerProxyUID
+	if e.info != nil && e.info.Rootless {
+		peer = -1 // the proxy uid is mapped by the user namespace
+	}
+	dd, _ := dataDir()
+	state := &identityState{DataDir: dd, WorkspaceID: e.ent.ID, Name: e.ent.Name, VMID: vmID, User: user,
+		Preset: e.cfg.Preset, GCP: id.GCP, AWS: id.AWS, PeerUID: peer}
+	if _, err := hostdCall(hd, hostdRequest{Op: "identity-set", Identity: state}); err != nil {
+		return nil, fmt.Errorf("identity: host daemon: %w", err)
+	}
+	var args []string
+	if id.GCP.Enabled {
+		args = append(args, "--identity-gcp")
+		g.IdentityRoutes = append(g.IdentityRoutes, "169.254.169.254")
+		g.IdentityEnv = append(g.IdentityEnv, "GCE_METADATA_HOST=169.254.169.254", "GCE_METADATA_IP=169.254.169.254", "GCE_METADATA_ROOT=169.254.169.254")
+		if id.GCP.ProjectID != "" {
+			g.IdentityEnv = append(g.IdentityEnv, "GOOGLE_CLOUD_PROJECT="+id.GCP.ProjectID, "CLOUDSDK_CORE_PROJECT="+id.GCP.ProjectID)
+		}
+	}
+	if id.AWS.Enabled {
+		args = append(args, "--identity-aws")
+		g.IdentityRoutes = append(g.IdentityRoutes, "169.254.170.2")
+		// RELATIVE_URI: every SDK prefixes it with http://169.254.170.2
+		// (the JS SDK accepts FULL_URI only on loopback).
+		g.IdentityEnv = append(g.IdentityEnv, "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI="+mdserver.CredentialsPath,
+			"AWS_REGION="+id.AWS.Region, "AWS_DEFAULT_REGION="+id.AWS.Region, "AWS_EC2_METADATA_DISABLED=true")
+	}
+	return args, nil
 }

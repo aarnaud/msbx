@@ -48,6 +48,9 @@ type netd struct {
 	lookup  func(ctx context.Context, name string) ([]netip.Addr, error) // IPv4 lookups (net.Resolver in production)
 	names   *nameCache
 	dnsRate *rateLimiter
+	// localNames: names netd answers itself (metadata.google.internal when
+	// the GCP endpoint is served); nothing else resolves them.
+	localNames map[string]netip.Addr
 }
 
 func netdMain(args []string) {
@@ -58,6 +61,9 @@ func netdMain(args []string) {
 	nflogFD := fs.Int("nflog-fd", -1, "NFLOG netlink socket set up by the runner")
 	readyFD := fs.Int("ready-fd", -1, "pipe to close once listening")
 	regUp := fs.String("registry-upstream", "", "registry proxy URL; enables the front on the tap")
+	idSock := fs.String("identity-sock", "", "host daemon identity socket")
+	idGCP := fs.Bool("identity-gcp", false, "serve the GCE metadata endpoint")
+	idAWS := fs.Bool("identity-aws", false, "serve the AWS container credential endpoint")
 	_ = fs.Parse(args)
 
 	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, "msbx-netd: "+f+"\n", a...) }
@@ -120,6 +126,12 @@ func netdMain(args []string) {
 			os.Exit(1)
 		}
 		go func() { errc <- d.serveFront(frontLn, *regUp) }()
+	}
+	if *idSock != "" {
+		if err := d.serveIdentity(*idSock, *idGCP, *idAWS, errc); err != nil {
+			logf("identity: %v", err)
+			os.Exit(1)
+		}
 	}
 	go func() { errc <- d.serveProxy(proxyLn) }()
 	go func() { errc <- d.serveDNS(dnsUDP, dnsTCP) }()

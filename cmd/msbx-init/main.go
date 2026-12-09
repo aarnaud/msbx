@@ -81,6 +81,7 @@ func main() {
 	if err := setupGuestNet(cmdline, cfg.Hostname); err != nil {
 		fatal(host, "network: %v", err)
 	}
+	identityRoutes(cmdline, cfg.IdentityRoutes)
 	if err := mountWorkspace(cfg); err != nil {
 		fatal(host, "workspace: %v", err)
 	}

@@ -18,7 +18,7 @@ func identityEnv(cfg *proto.GuestConfig) []string {
 	if cfg.Name == "" {
 		return nil
 	}
-	return []string{"MSBX_NAME=" + cfg.Name, "MSBX_WORKSPACE_ID=" + cfg.WorkspaceID, "MSBX_VM_ID=" + cfg.VMID}
+	return append([]string{"MSBX_NAME=" + cfg.Name, "MSBX_WORKSPACE_ID=" + cfg.WorkspaceID, "MSBX_VM_ID=" + cfg.VMID}, cfg.IdentityEnv...)
 }
 
 // promptScript is sourced by interactive bash (profile.d for login shells,

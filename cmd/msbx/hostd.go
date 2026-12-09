@@ -49,6 +49,8 @@ type hostdRequest struct {
 	AutoPort bool      `json:"auto_port,omitempty"`
 	Auto     []portRng `json:"auto,omitempty"`
 	Quiet    bool      `json:"quiet,omitempty"` // add: already-existing forward is not an error
+	// identity-set: the VM's identity state (hostd_identity.go).
+	Identity *identityState `json:"identity,omitempty"`
 }
 
 type hostdResponse struct {
@@ -178,6 +180,7 @@ type hostd struct {
 	fwds        map[string]*forward
 	auto        []portRng
 	done        chan struct{}
+	id          *idService // workload identity (hostd_identity.go)
 }
 
 type forward struct {
@@ -270,6 +273,15 @@ func (h *hostd) serve(c net.Conn) {
 			h.mu.Lock()
 			h.auto = req.Auto
 			h.mu.Unlock()
+			resp.OK = true
+		case "identity-set":
+			if err := h.identitySet(req.Identity); err != nil {
+				resp.Error = err.Error()
+			} else {
+				resp.OK = true
+			}
+		case "identity-clear":
+			h.identityClear()
 			resp.OK = true
 		case "shutdown":
 			resp.OK = true

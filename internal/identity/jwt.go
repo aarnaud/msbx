@@ -38,6 +38,14 @@ type Claims struct {
 	VMID          string `json:"vm_id"`
 	User          string `json:"user"`
 	Preset        string `json:"preset"`
+	// AWS session tags (identity.aws.session_tags; the role's trust policy
+	// must allow sts:TagSession).
+	AWSTags *AWSTags `json:"https://aws.amazon.com/tags,omitempty"`
+}
+
+type AWSTags struct {
+	PrincipalTags     map[string][]string `json:"principal_tags"`
+	TransitiveTagKeys []string            `json:"transitive_tag_keys,omitempty"`
 }
 
 // Request is what the signer needs to mint one token.
@@ -46,6 +54,7 @@ type Request struct {
 	TTL                        time.Duration
 	WorkspaceID, WorkspaceName string
 	VMID, User, Preset         string
+	AWSSessionTags             bool // add workspace_id / workspace_name session tags
 }
 
 const MaxTTL = time.Hour
@@ -67,6 +76,9 @@ func (s *Store) Mint(req Request, now time.Time) (string, *Claims, error) {
 		IssuedAt: now.Unix(), NotBefore: now.Add(-30 * time.Second).Unix(), Expiry: now.Add(req.TTL).Unix(),
 		JTI: randHex(12), WorkspaceID: req.WorkspaceID, WorkspaceName: req.WorkspaceName,
 		HostID: h.HostID, VMID: req.VMID, User: clip(req.User, 64), Preset: req.Preset,
+	}
+	if req.AWSSessionTags {
+		c.AWSTags = &AWSTags{PrincipalTags: map[string][]string{"workspace_id": {req.WorkspaceID}, "workspace_name": {req.WorkspaceName}}}
 	}
 	tok, err := sign(pk, kid, c)
 	return tok, c, err

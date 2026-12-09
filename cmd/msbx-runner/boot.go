@@ -52,6 +52,8 @@ type bootOptions struct {
 	nxdomain    bool
 	auditPath   string
 	wsID, name  string // workspace_id and name, recorded in every audit line
+	idGCP       bool   // serve the GCE metadata endpoint (169.254.169.254)
+	idAWS       bool   // serve the AWS container credential endpoint (169.254.170.2)
 	registry    string
 	guestUID    int
 	guestGID    int
@@ -102,6 +104,8 @@ func boot(args []string) (rep bootReport) {
 	fs.StringVar(&o.auditPath, "audit", "", "policy audit log (JSON lines; requests and decisions)")
 	fs.StringVar(&o.wsID, "workspace-id", "", "workspace_id (audit lines)")
 	fs.StringVar(&o.name, "name", "", "workspace name (audit lines)")
+	fs.BoolVar(&o.idGCP, "identity-gcp", false, "serve the GCE metadata endpoint on 169.254.169.254:80 (credentials from the host daemon)")
+	fs.BoolVar(&o.idAWS, "identity-aws", false, "serve the AWS container credential endpoint on 169.254.170.2:80")
 	fs.StringVar(&o.registry, "registry", "", "registry proxy URL (enables the registry front on the tap)")
 	fs.IntVar(&o.guestUID, "guest-uid", -1, "uid of the guest user (for virtiofsd uid translation)")
 	fs.IntVar(&o.guestGID, "guest-gid", -1, "gid of the guest user (for virtiofsd gid translation)")
@@ -191,11 +195,12 @@ func boot(args []string) (rep bootReport) {
 	// Network first: the tap must exist before the VMM attaches to it, and
 	// netd must listen before the guest sends its first packet.
 	if o.network {
-		nflogFD, err := setupNetwork()
+		ids := identityOpts{gcp: o.idGCP, aws: o.idAWS}
+		nflogFD, err := setupNetwork(ids)
 		if err != nil {
 			return fail(fmt.Errorf("network: %w", err))
 		}
-		nd, ready, err := startNetd(o.policyJSON, o.nxdomain, nflogFD, o.registry)
+		nd, ready, err := startNetd(o.policyJSON, o.nxdomain, nflogFD, o.registry, ids)
 		unix.Close(nflogFD)
 		if err != nil {
 			return fail(fmt.Errorf("netd: %w", err))

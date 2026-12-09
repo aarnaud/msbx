@@ -74,6 +74,11 @@ type GuestConfig struct {
 	Name        string `json:"name,omitempty"`
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	VMID        string `json:"vm_id,omitempty"`
+	// IdentityEnv: variables pointing cloud SDKs at the credential
+	// endpoints (GCE_METADATA_HOST, AWS_CONTAINER_CREDENTIALS_RELATIVE_URI,
+	// ...); IdentityRoutes: their /32 addresses, routed via the gateway.
+	IdentityEnv    []string `json:"identity_env,omitempty"`
+	IdentityRoutes []string `json:"identity_routes,omitempty"`
 
 	// Workload.
 	Cmd        []string `json:"cmd,omitempty"` // argv, already resolved from ENTRYPOINT/CMD/overrides
@@ -161,4 +166,36 @@ type ControlResponse struct {
 	TimingsMs map[string]float64 `json:"timings_ms,omitempty"`
 	Data      json.RawMessage    `json:"data,omitempty"` // op-specific payload
 	Space     *SpaceState        `json:"space,omitempty"`
+}
+
+// IdentitySocket: in the VM's run dir (/run/msbx in the runner). The host
+// daemon listens on it; the runner's metadata/credential front asks it for
+// short-lived credentials. Requests choose nothing but an operation and,
+// for GCP, scopes within the configured allowlist: the claims, audience,
+// role and service account are the host's (DESIGN.md §21).
+const IdentitySocket = "identity.sock"
+
+type IdentityRequest struct {
+	Op     string   `json:"op"` // gcp-info, gcp-token, aws-creds
+	Scopes []string `json:"scopes,omitempty"`
+}
+
+type IdentityResponse struct {
+	OK     bool   `json:"ok"`
+	Error  string `json:"error,omitempty"`
+	Status int    `json:"status,omitempty"` // HTTP status for the guest on error
+	// gcp-info
+	Email            string   `json:"email,omitempty"`
+	Scopes           []string `json:"scopes,omitempty"`
+	ProjectID        string   `json:"project_id,omitempty"`
+	NumericProjectID string   `json:"numeric_project_id,omitempty"`
+	// gcp-token
+	AccessToken string `json:"access_token,omitempty"`
+	// aws-creds
+	AccessKeyID     string `json:"access_key_id,omitempty"`
+	SecretAccessKey string `json:"secret_access_key,omitempty"`
+	SessionToken    string `json:"session_token,omitempty"`
+	RoleARN         string `json:"role_arn,omitempty"`
+	// gcp-token, aws-creds
+	Expiry time.Time `json:"expiry,omitzero"`
 }
