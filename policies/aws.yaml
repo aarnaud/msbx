@@ -1,0 +1,27 @@
+# aws: an add-on (policy.include: [aws]) for AWS APIs, exact hosts only.
+# {region} is identity.aws.region. Not needed for credentials: they come
+# from the emulated container endpoint and msbx's own STS call is made on
+# the host, outside the guest policy. S3 buckets addressed by virtual host
+# (<bucket>.s3.<region>.amazonaws.com) need their own policy.allow entry:
+# no wildcard here on purpose.
+addon: true
+rules:
+  - sts.{region}.amazonaws.com:443            # get-caller-identity
+  - iam.amazonaws.com:443                     # IAM (global)
+  - s3.{region}.amazonaws.com:443             # S3, path-style requests
+  - ec2.{region}.amazonaws.com:443
+  - lambda.{region}.amazonaws.com:443
+  - dynamodb.{region}.amazonaws.com:443
+  - sqs.{region}.amazonaws.com:443
+  - sns.{region}.amazonaws.com:443
+  - logs.{region}.amazonaws.com:443           # CloudWatch Logs
+  - monitoring.{region}.amazonaws.com:443     # CloudWatch metrics
+  - cloudformation.{region}.amazonaws.com:443
+  - ecr.{region}.amazonaws.com:443
+  - api.ecr.{region}.amazonaws.com:443
+  - ecs.{region}.amazonaws.com:443
+  - eks.{region}.amazonaws.com:443
+  - ssm.{region}.amazonaws.com:443
+  - secretsmanager.{region}.amazonaws.com:443
+  - kms.{region}.amazonaws.com:443
+  - events.{region}.amazonaws.com:443

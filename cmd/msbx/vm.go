@@ -601,6 +601,13 @@ func effectiveSpec(cfg *config.Config, vmDir string) (policy.Spec, error) {
 	if err != nil {
 		return policy.Spec{}, err
 	}
+	for _, n := range cfg.Include {
+		r, err := policies.Addon(n, cfg.Identity.AWS.Region)
+		if err != nil {
+			return policy.Spec{}, fmt.Errorf("policy.include (%s): %w", cfg.Sources["policy.include"], err)
+		}
+		rules = append(rules, r...)
+	}
 	if vmDir != "" {
 		rules = append(rules, readWorkspaceGrants(vmDir)...)
 	}

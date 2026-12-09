@@ -45,6 +45,38 @@ and what it does. Put your own settings in `~/.config/msbx/config.yaml`, and per
 ones in `<workspace>/.msbx.yaml`. `msbx config show` prints the effective values and
 where each comes from.
 
+The agent can edit `.msbx.yaml`, and so can whoever wrote the repository. So its
+sensitive settings (network policy, registries, ports, runtime, image, disks, docker,
+identity, and the image pins of `.msbx.lock`) apply only once you approved them:
+`msbx trust` shows the diff. Until then, the last approved version applies. Host-side
+settings for one workspace go in `~/.config/msbx/workspaces/<workspace_id>.yaml`, which
+needs no approval.
+
+Each workspace gets a random `workspace_id` the first time msbx sees its path, and a name
+(`msbx workspace ls | rename | rebind | forget`, `msbx whoami`). A new path, a fresh clone
+or a copy is a new workspace.
+
+## Cloud credentials (workload identity)
+
+Off by default. Tools in the VM (gcloud, aws, the Google and AWS SDKs) get short-lived
+credentials from emulated endpoints: the GCE metadata server and the AWS container
+credential endpoint. No static key ever enters the VM:
+
+1. `msbx identity init gcp` (or `aws`) creates this laptop's signing key (0600, never
+   leaves the machine) and prints the cloud-side setup for you to review and run: a
+   workload identity pool and provider with the uploaded JWKS, or an IAM OIDC provider and
+   role. For AWS, `msbx identity publish aws --out DIR` writes the two static files to host.
+2. Configure the `identity:` keys (see the example config) in
+   `~/.config/msbx/workspaces/<workspace_id>.yaml`.
+3. Start the VM: msbx signs a JWT for `sub = msbx:<host_id>:<workspace_id>`, exchanges it
+   on the host, and serves only the resulting short-lived token. Write IAM conditions on
+   that subject or the workspace_id, never on the name.
+
+Any process in the VM can use these credentials, as on a cloud VM. Grant least privilege,
+in a dedicated project or account. `msbx identity revoke` stops new credentials at once;
+the ones already issued expire on their own. `msbx identity log` lists issuances. See
+docs/DESIGN.md §21 for the threat model and what was verified.
+
 ## The default image
 
 `msbx-base` is built locally on first use, or with `msbx build-base`. It is a coding

@@ -1,6 +1,9 @@
 package policies
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestPresets(t *testing.T) {
 	locked, open, err := Preset("locked")
@@ -42,5 +45,35 @@ func TestPresets(t *testing.T) {
 	}
 	if _, _, err := Preset("nope"); err == nil {
 		t.Fatal("unknown preset accepted")
+	}
+}
+
+func TestAddons(t *testing.T) {
+	g, err := Addon("gcp", "")
+	if err != nil || len(g) < 10 {
+		t.Fatalf("gcp: %v %d", err, len(g))
+	}
+	a, err := Addon("aws", "ca-central-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range append(g, a...) {
+		if strings.Contains(r.Host, "*") || strings.Contains(r.Host, "{") || len(r.Ports) != 1 || r.Ports[0] != 443 {
+			t.Errorf("not an exact host:443 rule: %s", r)
+		}
+		found = found || r.Host == "sts.ca-central-1.amazonaws.com"
+	}
+	if !found {
+		t.Error("regional STS host missing")
+	}
+	if _, err := Addon("aws", ""); err == nil {
+		t.Error("aws without a region")
+	}
+	if _, _, err := Preset("gcp"); err == nil {
+		t.Error("an add-on used as the base preset")
+	}
+	if _, err := Addon("balanced", ""); err == nil {
+		t.Error("a base preset used as an add-on")
 	}
 }

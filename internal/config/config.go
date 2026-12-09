@@ -94,6 +94,7 @@ type Config struct {
 	CacheMiB    int64
 	FloorMiB    int64 // disks.host_free_floor
 	Preset      string
+	Include     []string // policy.include: add-on presets (gcp, aws)
 	Allow       []string // accumulated: user config, then workspace, then flags
 	DNSRefusal  string
 	Registries  Registries
@@ -163,7 +164,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.claude_project", "identity.gcp", "identity.aws"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.include", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.claude_project", "identity.gcp", "identity.aws"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -370,6 +371,14 @@ func (c *Config) apply(f *File, src string) error {
 			}
 			c.Preset, c.Sources["policy.preset"] = *pf.Preset, src
 		}
+		if pf.Include != nil {
+			for _, n := range pf.Include {
+				if n != "gcp" && n != "aws" {
+					return fmt.Errorf("policy.include (%s): %q is not an add-on preset (gcp, aws)", src, n)
+				}
+			}
+			c.Include, c.Sources["policy.include"] = pf.Include, src
+		}
 		if len(pf.Allow) > 0 {
 			// Allow rules add up across files (a workspace adds to the user's).
 			c.Allow = append(c.Allow, pf.Allow...)
@@ -512,6 +521,8 @@ func (c *Config) Value(key string) string {
 		return c.Preset
 	case "policy.allow":
 		return "[" + strings.Join(c.Allow, ", ") + "]"
+	case "policy.include":
+		return "[" + strings.Join(c.Include, ", ") + "]"
 	case "policy.dns_refusal":
 		return c.DNSRefusal
 	case "registries.enabled":
@@ -647,6 +658,7 @@ func ParseRange(s string) (int, int, error) {
 // PolicyFile is the `policy:` section.
 type PolicyFile struct {
 	Preset     *string  `yaml:"preset,omitempty"`      // locked, balanced, open
+	Include    []string `yaml:"include,omitempty"`     // add-on presets: gcp, aws
 	Allow      []string `yaml:"allow,omitempty"`       // extra rules: host, *.host, host:port, cidr:port
 	DNSRefusal *string  `yaml:"dns_refusal,omitempty"` // refused (default) or nxdomain
 }

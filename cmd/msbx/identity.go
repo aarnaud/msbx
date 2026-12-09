@@ -491,8 +491,10 @@ func identityDoctor(d *doctor) {
 		set, err := st.JWKS()
 		if err != nil {
 			d.fail("identity", "JWKS: "+err.Error())
+		} else if err := identitySelfTest(st, set); err != nil {
+			d.fail("identity", "the signing key and the JWKS disagree: "+err.Error())
 		} else {
-			d.ok("identity", fmt.Sprintf("host_id %s, %d published keys, private keys 0600 in %s", hostIDOrNone(), len(set.Keys), st.Dir))
+			d.ok("identity", fmt.Sprintf("host_id %s, %d published keys, private keys 0600 in %s; a test token verifies against the JWKS", hostIDOrNone(), len(set.Keys), st.Dir))
 		}
 	}
 	if c, err := config.Load(config.DetectHost(), "", nil); err == nil && (c.Identity.GCP.Enabled || c.Identity.AWS.Enabled) {
@@ -561,4 +563,23 @@ func (e *vmEnv) identitySetup(vmID string, g *proto.GuestConfig) ([]string, erro
 			"AWS_REGION="+id.AWS.Region, "AWS_DEFAULT_REGION="+id.AWS.Region, "AWS_EC2_METADATA_DISABLED=true")
 	}
 	return args, nil
+}
+
+// identitySelfTest: a token signed by the active key verifies against the
+// JWKS msbx publishes (it never leaves this function).
+func identitySelfTest(st *identity.Store, set *identity.JWKS) error {
+	seen := map[string]bool{}
+	for _, k := range set.Keys {
+		if seen[k.KID] {
+			return fmt.Errorf("kid %s appears twice", k.KID)
+		}
+		seen[k.KID] = true
+	}
+	now := time.Now()
+	tok, _, err := st.Mint(identity.Request{Issuer: "https://msbx.invalid/doctor", Audience: "msbx-doctor", TTL: time.Minute, WorkspaceID: strings.Repeat("0", 32)}, now)
+	if err != nil {
+		return err
+	}
+	_, err = identity.Verify(tok, set, "msbx-doctor", now)
+	return err
 }

@@ -1,0 +1,27 @@
+# gcp: an add-on (policy.include: [gcp]) for Google Cloud APIs, exact hosts
+# only. It is NOT needed for credentials: tokens come from the emulated
+# metadata server and msbx's own STS / IAM Credentials calls are made on the
+# host, outside the guest policy. Add what your project uses that is not
+# here (policy.allow), or ask with msbxctl.
+addon: true
+rules:
+  - oauth2.googleapis.com:443                 # token endpoints used by client libraries
+  - www.googleapis.com:443                    # legacy API host (discovery, some JSON APIs)
+  - cloudresourcemanager.googleapis.com:443   # projects, IAM policies
+  - serviceusage.googleapis.com:443           # enabled APIs (gcloud checks them)
+  - iam.googleapis.com:443                    # IAM admin
+  - storage.googleapis.com:443                # Cloud Storage (JSON and XML APIs)
+  - compute.googleapis.com:443
+  - container.googleapis.com:443              # GKE
+  - run.googleapis.com:443                    # Cloud Run
+  - cloudbuild.googleapis.com:443
+  - artifactregistry.googleapis.com:443       # Artifact Registry API (not the docker host)
+  - logging.googleapis.com:443
+  - monitoring.googleapis.com:443
+  - pubsub.googleapis.com:443
+  - bigquery.googleapis.com:443
+  - secretmanager.googleapis.com:443
+  - sqladmin.googleapis.com:443
+  - firestore.googleapis.com:443
+  - cloudfunctions.googleapis.com:443
+  - dns.googleapis.com:443

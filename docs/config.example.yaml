@@ -3,7 +3,9 @@
 # Where it goes:
 #   ~/.config/msbx/config.yaml   your user config ($XDG_CONFIG_HOME honoured)
 #   <workspace>/.msbx.yaml       per project, usually committed with it
-# Precedence: defaults < user config < .msbx.yaml < command-line flags.
+#   ~/.config/msbx/workspaces/<workspace_id>.yaml   per workspace, on the host
+#                                (msbx whoami shows the id; needs no approval)
+# Precedence: defaults < user config < .msbx.yaml < host workspace file < flags.
 # `policy.allow` adds up across files; the other keys replace.
 # Unknown keys are errors. `msbx config show` prints the effective values
 # and where each one comes from.
@@ -11,7 +13,19 @@
 # Keys marked USER CONFIG ONLY are refused in a .msbx.yaml: a repository
 # must not decide which of your files or keys reach a VM.
 #
+# APPROVAL: the agent can edit .msbx.yaml, and so can whoever wrote the
+# repository. So a .msbx.yaml's policy, registries, ports, auto_forward,
+# runtime, image, disks, docker and identity settings (and the image pins
+# of .msbx.lock) apply only once you approved their exact content:
+# `msbx trust` shows the diff. Until then the last approved version
+# applies (identity: none). cpus and memory need no approval.
+#
 # Sizes: a number of MiB, or 512M, 4G, 50GiB... Durations: 12h, 3d, 1w, or 0.
+
+# The workspace's name, workspace file only, read once: msbx keeps a
+# registry (workspace_id, name) and later edits are ignored. Rename with
+# `msbx workspace rename`. Default: the directory name.
+# name: my-project
 
 # --- The VM ---------------------------------------------------------------------
 
@@ -68,6 +82,9 @@ policy:
   # open: all public TCP (still no UDP/ICMP/IPv6, no private ranges).
   # The presets are in policies/*.yaml.
   preset: balanced
+  # Add-on presets with exact cloud API hosts: gcp, aws (aws uses
+  # identity.aws.region). Not needed for credentials themselves.
+  include: []
   # Extra rules on top of the preset: host, *.host, host:port,
   # host:80,443, CIDR:port, [IPv6]:port. Approvals saved with
   # `msbx approve --duration persistent` land here.
@@ -150,10 +167,43 @@ home:
   claude_state: true
   # Also send this workspace's own Claude Code project folder,
   # ~/.claude/projects/<the workspace path, each character other than a
-  # letter or digit as ->, e.g. ~/.claude/projects/-home-me-Devs-app: its sessions (to resume them in the
+  # letter or digit as -, e.g. ~/.claude/projects/-home-me-Devs-app: its sessions (to resume them in the
   # VM) and its auto-memory. Only that folder, never other projects'. Files
   # that look like they hold a token are refused (see `msbx home show`).
   # One way: the guest keeps whichever copy of a file is newer, so a session
   # continued in the VM is not overwritten; nothing goes back to the host.
   # The agent in the VM can read these transcripts.
   claude_project: false
+
+# --- Cloud credentials (workload identity) -----------------------------------------------
+
+# Off by default. msbx signs a short-lived JWT with this host's key
+# (`msbx identity init`), exchanges it on the host (workload identity
+# federation, STS), and the guest gets only short-lived credentials from
+# emulated endpoints: the GCE metadata server (169.254.169.254) and the AWS
+# container credential endpoint (169.254.170.2). No key or JWT enters the VM.
+# `msbx identity init gcp|aws` prints the cloud-side setup (msbx never runs
+# it). Put this in ~/.config/msbx/workspaces/<workspace_id>.yaml: in the
+# user config it applies to every workspace; in a .msbx.yaml it needs approval.
+identity:
+  # The iss of the JWTs: an https URL. For AWS it is where the discovery
+  # document is hosted (`msbx identity publish aws`); for GCP the JWKS is
+  # uploaded and the URL only has to match.
+  # issuer: https://msbx.example.org/HOST_ID
+  gcp:
+    enabled: false
+    # project_number: "123456789"
+    # project_id: my-project          # served at project/project-id
+    # pool: msbx-pool
+    # provider: msbx-provider
+    # service_account: agent-sa@my-project.iam.gserviceaccount.com  # impersonate (optional)
+    # scopes: ["https://www.googleapis.com/auth/cloud-platform"]   # allowlist
+    # ttl: 10m                        # JWT lifetime, at most 1h
+  aws:
+    enabled: false
+    # role_arn: arn:aws:iam::123456789012:role/msbx-dev
+    # region: ca-central-1
+    # audience: msbx                  # the client ID of the IAM OIDC provider
+    # issuer: https://msbx-issuer.example.org
+    # duration: 1h                    # 15m-12h; at most the role's maximum
+    # session_tags: false             # workspace_id/workspace_name tags (sts:TagSession)
