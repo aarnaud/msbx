@@ -131,7 +131,7 @@ check "balanced preset allows $HOST" reach
 
 # 13. balanced: Claude Code, Codex CLI, Gemini CLI / Antigravity can work.
 pol=$(G msbxctl policy)
-for h in api.anthropic.com platform.claude.com claude.ai api.openai.com auth.openai.com chatgpt.com cloudcode-pa.googleapis.com generativelanguage.googleapis.com oauth2.googleapis.com www.googleapis.com; do
+for h in api.anthropic.com platform.claude.com claude.ai mcp-proxy.anthropic.com cdn.agentclientprotocol.com api.openai.com auth.openai.com chatgpt.com cloudcode-pa.googleapis.com generativelanguage.googleapis.com oauth2.googleapis.com www.googleapis.com; do
 	check "balanced allows $h" grep -q "$h:443" <<<"$pol"
 done
 # Live, where this test machine itself can reach the host (an outer

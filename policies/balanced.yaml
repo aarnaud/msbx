@@ -15,6 +15,11 @@ rules:
   - api.anthropic.com:443        # API, WebFetch domain check (locked has it too)
   - platform.claude.com:443      # OAuth token exchange / refresh (Console and claude.ai accounts)
   - claude.ai:443                # claude.ai account authentication
+  - mcp-proxy.anthropic.com:443  # MCP connectors of the claude.ai account (MCP_PROXY_URL, /v1/mcp/{server_id})
+  # Zed over msbx ssh: the remote server reads the Agent Client Protocol
+  # registry (agent list and icons, /registry/v1/...). Agent downloads it
+  # lists are elsewhere and not allowed here.
+  - cdn.agentclientprotocol.com:443
   # OpenAI Codex CLI (openai/codex: login/src/server.rs, auth/manager.rs,
   # model-provider-info/src/lib.rs)
   - api.openai.com:443           # API-key mode (https://api.openai.com/v1)

@@ -1443,7 +1443,8 @@ refresh) without approvals.
 
 | agent | hosts | source |
 |---|---|---|
-| Claude Code | `api.anthropic.com`, `platform.claude.com` (OAuth token exchange and refresh), `claude.ai` | code.claude.com/docs/en/network-config |
+| Claude Code | `api.anthropic.com`, `platform.claude.com` (OAuth token exchange and refresh), `claude.ai`, `mcp-proxy.anthropic.com` (the claude.ai account's MCP connectors) | code.claude.com/docs/en/network-config; `MCP_PROXY_URL` in the Claude Code binary |
+| Zed (msbx ssh) | `cdn.agentclientprotocol.com` (Agent Client Protocol registry: agent list, icons; not the downloads it lists) | Zed's `external_agents/registry/registry.json` |
 | OpenAI Codex CLI | `api.openai.com` (API key), `auth.openai.com` (ChatGPT sign-in: token, refresh, revoke), `chatgpt.com` (`/backend-api/codex` in ChatGPT mode) | openai/codex source: `login/src/server.rs`, `login/src/auth/manager.rs`, `model-provider-info/src/lib.rs` |
 | Gemini CLI, Antigravity CLI | `cloudcode-pa.googleapis.com` (Code Assist backend), `generativelanguage.googleapis.com` (API key), `oauth2.googleapis.com` (refresh), `www.googleapis.com` (userinfo) | google-gemini/gemini-cli source: `code_assist/server.ts`, `oauth2.ts` |
 
