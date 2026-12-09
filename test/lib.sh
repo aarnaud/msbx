@@ -47,6 +47,8 @@ rleftovers() {
 		ip -o link show 2>/dev/null | grep -o "mv$id" | sed 's/^/veth /'
 		sudo -n chroot "$HOST_ROOT" nft list tables 2>/dev/null | grep -o "msbxh_$id" | sed 's/^/nft-table /'
 		[ -e "/run/msbx-host/msbx-$id.pid" ] && echo "pid-file /run/msbx-host/msbx-$id.pid"
+		ls /run/msbx-host/msbx-$id.vfs*.pid 2>/dev/null | sed 's/^/vfs-pid-file /'
+		pgrep -f "[h]ost-vfs --name msbx-$id " | sed 's/^/vfs-launcher-pid /'
 		[ -e "${MSBX_RUNTIME_DIR:?}/host-vms/msbx-$id.json" ] && echo "state host-vms/msbx-$id.json"
 	else
 		docker ps -aq --filter "label=msbx.id=$id" | sed 's/^/container /'

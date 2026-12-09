@@ -6,7 +6,7 @@
 #   ~/.config/msbx/workspaces/<workspace_id>.yaml   per workspace, on the host
 #                                (msbx whoami shows the id; needs no approval)
 # Precedence: defaults < user config < .msbx.yaml < host workspace file < flags.
-# `policy.allow` adds up across files; the other keys replace.
+# `policy.allow` and `mounts` add up across files; the other keys replace.
 # Unknown keys are errors. `msbx config show` prints the effective values
 # and where each one comes from.
 #
@@ -15,7 +15,7 @@
 #
 # APPROVAL: the agent can edit .msbx.yaml, and so can whoever wrote the
 # repository. So a .msbx.yaml's policy, registries, ports, auto_forward,
-# runtime, image, disks, docker and identity settings (and the image pins
+# runtime, image, disks, docker, mounts and identity settings (and the image pins
 # of .msbx.lock) apply only once you approved their exact content:
 # `msbx trust` shows the diff. Until then the last approved version
 # applies (identity: none). cpus and memory need no approval.
@@ -127,6 +127,27 @@ ssh: true
 # Plain key lines only; each is restricted (no forwarding).
 ssh_keys: []
 #  - "ssh-ed25519 AAAAC3Nza... me@laptop"
+
+# --- Extra host directories ------------------------------------------------------------
+
+# Other directories of yours shared with the VM, at the same path, next to
+# the workspace (a library you develop alongside, shared protos...). Each one
+# is served by its own sidecar that sees only that directory.
+# - Read-only unless mode: rw. In an rw share, <path>/.git stays read-only
+#   (the guest cannot plant hooks your host git would run) unless git: rw.
+# - Refused: your home or a parent of it, the workspace (or inside it, or a
+#   parent of it), system locations, ~/.ssh, ~/.config and other credential
+#   directories, directories you do not own, overlapping entries.
+# - A directory that does not exist is skipped with a warning.
+# - Relative paths: against the workspace (.msbx.yaml, host workspace file).
+# - At most 8. Changes apply at the next start (msbx restart); `msbx mount
+#   ls` shows each entry's state.
+# Best placed in the host workspace file (your paths, no approval needed).
+mounts: []
+#  - ~/Devs/mylib                # read-only
+#  - path: ../shared-protos
+#    mode: rw                    # .git stays read-only
+#    git: ro
 
 # --- Your home in the guest -----------------------------------------------------------
 

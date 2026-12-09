@@ -109,6 +109,12 @@ func hostChild(args []string) int {
 // top-level directories, tmpfs where Docker gives the container tmpfs, a
 // minimal /dev, and the user's paths at the same path. Then pivot_root.
 func buildRoot(root, runDir string, binds []bind, nameservers string) error {
+	return buildRootOpts(root, runDir, binds, nameservers, false)
+}
+
+// buildRootOpts: vfsOnly builds an extra-share sidecar's root (host-vfs):
+// no /dev/kvm or tun, no runner tmpfs dirs, no resolver.
+func buildRootOpts(root, runDir string, binds []bind, nameservers string, vfsOnly bool) error {
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return fmt.Errorf("make / private: %w", err)
 	}
@@ -191,11 +197,15 @@ func buildRoot(root, runDir string, binds []bind, nameservers string) error {
 			return err
 		}
 	}
-	for p, opts := range map[string]string{
+	runnerTmpfs := map[string]string{
 		"run/msbx-vmm": "size=1m,uid=0,gid=10004,mode=2750",
 		"run/msbx-vfs": "size=1m,uid=0,gid=10001,mode=2750",
 		"run/msbx-net": "size=32m,uid=10003,gid=10004,mode=2750",
-	} {
+	}
+	if vfsOnly {
+		runnerTmpfs = nil
+	}
+	for p, opts := range runnerTmpfs {
 		if err := tm(p, opts); err != nil {
 			return err
 		}
@@ -204,7 +214,11 @@ func buildRoot(root, runDir string, binds []bind, nameservers string) error {
 	if err := unix.Mount("tmpfs", filepath.Join(nr, "dev"), "tmpfs", unix.MS_NOSUID|unix.MS_NOEXEC, "size=64k,mode=0755"); err != nil {
 		return err
 	}
-	for _, d := range []string{"null", "zero", "full", "random", "urandom", "tty", "kvm", "net/tun"} {
+	devs := []string{"null", "zero", "full", "random", "urandom", "tty", "kvm", "net/tun"}
+	if vfsOnly {
+		devs = devs[:6]
+	}
+	for _, d := range devs {
 		dst := filepath.Join(nr, "dev", d)
 		_ = os.MkdirAll(filepath.Dir(dst), 0o755)
 		f, err := os.OpenFile(dst, os.O_CREATE|os.O_RDONLY, 0o600)
@@ -261,10 +275,15 @@ func buildRoot(root, runDir string, binds []bind, nameservers string) error {
 		}
 	}
 	// Resolver and the registry alias (/etc is read-only: bind files over).
+	if vfsOnly {
+		nameservers = ""
+	}
 	var rc strings.Builder
 	rc.WriteString("# written by msbx host mode\n")
 	for _, n := range strings.Split(nameservers, ",") {
-		rc.WriteString("nameserver " + n + "\n")
+		if n != "" {
+			rc.WriteString("nameserver " + n + "\n")
+		}
 	}
 	files := map[string]string{
 		"etc/resolv.conf": rc.String(),

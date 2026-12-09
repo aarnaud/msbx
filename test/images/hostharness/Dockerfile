@@ -19,5 +19,5 @@ COPY --from=runner / /var/lib/msbx/host-root/
 RUN chown -R root:root /var/lib/msbx && chmod 755 /var/lib/msbx /var/lib/msbx/host-root \
  && useradd -m -u ${UID} -s /bin/bash ${USER} \
  && L=/var/lib/msbx/host-root/opt/msbx/bin/msbx-runner \
- && printf '%s ALL=(root) NOPASSWD: %s host-launch *, %s host-kill *, %s host-registry *, %s host-regctl *\n' ${USER} $L $L $L $L > /etc/sudoers.d/msbx && chmod 440 /etc/sudoers.d/msbx \
+ && printf '%s ALL=(root) NOPASSWD: %s host-launch *, %s host-kill *, %s host-vfs *, %s host-registry *, %s host-regctl *\n' ${USER} $L $L $L $L $L > /etc/sudoers.d/msbx && chmod 440 /etc/sudoers.d/msbx \
  && printf '# test-only: lets the acceptance tests look inside and kill runners\n%s ALL=(root) NOPASSWD: /usr/bin/nsenter, /usr/bin/kill, /usr/sbin/chroot, /usr/bin/cat\n' ${USER} > /etc/sudoers.d/msbx-tests && chmod 440 /etc/sudoers.d/msbx-tests

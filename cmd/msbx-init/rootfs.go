@@ -154,6 +154,41 @@ func mountWorkspace(cfg *proto.GuestConfig) error {
 	return nil
 }
 
+// guestSystem: where an extra share may never land in the guest (the host
+// refuses these already; this is the init's own check).
+var guestSystem = []string{"/proc", "/sys", "/dev", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/run", "/tmp", "/var/lib/docker", "/var/cache/msbx", "/opt/msbx", "/mnt/lower"}
+
+func under(p, base string) bool { return p == base || strings.HasPrefix(p, base+"/") }
+
+// mountExtra mounts one extra virtiofs share (mounts:, msbx mount) at its
+// host-identical path, nodev,nosuid (ro when read-only). Called by the init
+// at boot and by the agent for a share added to the running VM.
+func mountExtra(cfg *proto.GuestConfig, m proto.GuestMount) error {
+	p := m.Path
+	if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" || !strings.HasPrefix(m.Tag, "msbx-x") {
+		return fmt.Errorf("invalid share %q at %q", m.Tag, p)
+	}
+	for _, s := range guestSystem {
+		if under(p, s) {
+			return fmt.Errorf("%s: system location in the guest", p)
+		}
+	}
+	if ws := cfg.Workspace; ws != "" && (under(p, ws) || under(ws, p)) {
+		return fmt.Errorf("%s overlaps the workspace %s", p, ws)
+	}
+	if err := mkdirOwned(p, int(cfg.UID), int(cfg.GID)); err != nil {
+		return err
+	}
+	flags := uintptr(unix.MS_NODEV | unix.MS_NOSUID)
+	if m.ReadOnly {
+		flags |= unix.MS_RDONLY
+	}
+	if err := unix.Mount(m.Tag, p, "virtiofs", flags, ""); err != nil {
+		return fmt.Errorf("mount %s on %s: %w", m.Tag, p, err)
+	}
+	return nil
+}
+
 // maskConfigFiles hides the workspace's msbx files from the guest behind a
 // read-only empty file: the agent cannot edit what the next start reads
 // (without root in the guest: a speed bump, not a boundary; the boundary is

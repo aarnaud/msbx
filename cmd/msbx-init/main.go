@@ -85,6 +85,11 @@ func main() {
 	if err := mountWorkspace(cfg); err != nil {
 		fatal(host, "workspace: %v", err)
 	}
+	for _, m := range cfg.Mounts {
+		if err := mountExtra(cfg, m); err != nil {
+			fatal(host, "extra share: %v", err)
+		}
+	}
 	if err := mountDisks(cfg.UID, cfg.GID); err != nil {
 		fatal(host, "%v", err)
 	}

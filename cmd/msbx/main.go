@@ -36,6 +36,7 @@ Workspace VM (phases a-d):
   workspace ls | rename NAME | rebind WORKSPACE_ID NEW_PATH | forget WORKSPACE_ID | prune
                             the workspace registry (a new path is a new workspace)
   trust [--yes]             review and approve the sensitive settings of .msbx.yaml
+  mount ls                  extra host directories shared at the same path (mounts:), and their state
 
 Cloud credentials (workload identity; off by default):
   identity init [gcp|aws]   create this host's signing key and host_id; print the cloud-side setup
@@ -118,6 +119,8 @@ func main() {
 		err = cmdTrust(ctx, os.Args[2:])
 	case "whoami":
 		err = cmdWhoami(ctx, os.Args[2:])
+	case "mount":
+		err = cmdMount(os.Args[2:])
 	case "ls":
 		err = cmdLs(ctx, os.Args[2:])
 	case "config":

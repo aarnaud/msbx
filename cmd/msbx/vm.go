@@ -429,6 +429,17 @@ func (e *vmEnv) start(ctx context.Context) error {
 		}
 		gcfg.Registry = registry.FrontURL
 	}
+	// Extra shares: checked here, served by sidecars started before the
+	// runner (DESIGN.md §22).
+	shares, err := e.resolveShares()
+	if err != nil {
+		return err
+	}
+	fsArgs, gmounts := shareArgs(shares)
+	gcfg.Mounts = gmounts
+	if err := e.startSidecars(ctx, shares, int(gcfg.UID), int(gcfg.GID)); err != nil {
+		return err
+	}
 	gcfgJSON, _ := json.Marshal(gcfg)
 	hostUID, hostGID := hostIDs(e.info)
 	netArgs, err := e.networkArgs(ctx)
@@ -467,12 +478,17 @@ func (e *vmEnv) start(ctx context.Context) error {
 			"--cpus", strconv.Itoa(e.cfg.CPUs), "--mem", strconv.FormatInt(e.cfg.MemoryMiB, 10),
 			"--timeout", "30s",
 			"--guest-config", string(gcfgJSON),
-		}, append(append(e.dockerArgs(), netArgs...), idArgs...)...),
+		}, append(append(append(e.dockerArgs(), netArgs...), idArgs...), fsArgs...)...),
 	})
 	if err != nil {
+		e.removeSidecars(ctx)
 		return err
 	}
 	if err := e.waitReady(ctx, containerName(e.id), 60*time.Second); err != nil {
+		if len(shares) > 0 {
+			err = fmt.Errorf("%w\nextra-share sidecars:\n%s", err, e.sidecarLogs(ctx))
+		}
+		e.removeSidecars(ctx)
 		return err
 	}
 	// The home profile, and a fresh managed Claude config, before anything
@@ -522,6 +538,7 @@ func (e *vmEnv) stop(ctx context.Context) error {
 		if _, ok := e.vm.(*hostRuntime); ok {
 			_ = e.vm.Remove(ctx, name) // host mode: whatever a killed launcher left
 		}
+		e.removeSidecars(ctx)
 		_ = os.RemoveAll(e.runDir)
 		return nil
 	}
@@ -540,6 +557,7 @@ func (e *vmEnv) stop(ctx context.Context) error {
 	if err := e.vm.Remove(ctx, st.ID); err != nil {
 		return err
 	}
+	e.removeSidecars(ctx)
 	return os.RemoveAll(e.runDir)
 }
 

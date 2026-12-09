@@ -26,7 +26,7 @@ sudo chmod 755 /var/lib/msbx "$dst.new"
 sudo mv "$dst.new" "$dst"
 sudo rm -rf "$dst.old"
 
-rule="$user ALL=(root) NOPASSWD: $launcher host-launch *, $launcher host-kill *, $launcher host-registry *, $launcher host-regctl *"
+rule="$user ALL=(root) NOPASSWD: $launcher host-launch *, $launcher host-kill *, $launcher host-vfs *, $launcher host-registry *, $launcher host-regctl *"
 tmp=$(mktemp)
 echo "$rule" > "$tmp"
 sudo visudo -cf "$tmp" >/dev/null

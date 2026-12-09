@@ -319,6 +319,8 @@ func doctorHost(d *doctor) {
 	}
 	if out, err := exec.Command("sudo", "-n", "-l").CombinedOutput(); err != nil || !strings.Contains(string(out), l+" host-launch") {
 		d.fail("host mode sudo", "no sudoers rule for "+l+" host-launch (msbx host-setup)")
+	} else if !strings.Contains(string(out), l+" host-vfs") {
+		d.warn("host mode sudo", "the sudoers rule predates extra shares (mounts:, msbx mount): run msbx host-setup again")
 	} else {
 		d.ok("host mode sudo", "launcher allowed without a password")
 	}

@@ -41,6 +41,9 @@ type File struct {
 	SSH         *bool           `yaml:"ssh"`      // run the image's sshd for msbx ssh-proxy (default true)
 	SSHKeys     []string        `yaml:"ssh_keys"` // extra public keys for the guests' sshd (user config only)
 	Identity    *IdentityFile   `yaml:"identity"` // workload identity (identity.go): sensitive, see Trust
+	// Mounts: extra host directories shared with the guest at the same
+	// path (mounts.go). Sensitive in a workspace file (msbx trust).
+	Mounts []MountFile `yaml:"mounts"`
 }
 
 // HomeFile: what of the host user's home the guests get (user config only:
@@ -102,6 +105,10 @@ type Config struct {
 	SSH         bool
 	SSHKeys     []string
 	Identity    Identity
+	// Mounts: accumulated across files (user config, workspace file if
+	// approved, host workspace file); paths as written, relative ones made
+	// absolute against the workspace. Checked by internal/xmount at start.
+	Mounts []Mount
 	// LockImages: the image pins of .msbx.lock, set only when approved
 	// (the host registry's own pins take precedence).
 	LockImages map[string]string
@@ -164,7 +171,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.include", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.claude_project", "identity.gcp", "identity.aws"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "mounts", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.include", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.claude_project", "identity.gcp", "identity.aws"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -192,7 +199,7 @@ type Trust struct {
 	// IdentityPin: hash of the approved identity: section.
 	IdentityPin string
 	// SettingsPin: hash of the approved other sensitive settings (policy,
-	// registries, ports, auto_forward, runtime, image, disks, docker, and
+	// registries, ports, auto_forward, runtime, image, disks, docker, mounts, and
 	// the image pins proposed by .msbx.lock).
 	SettingsPin string
 	// SettingsApproved: the canonical text of what was approved; while the
@@ -298,6 +305,9 @@ func LoadTrusted(h Host, workspace string, flags *File, t *Trust) (*Config, erro
 				return nil, err
 			}
 		}
+		if err := absMounts(f.Mounts, p, workspace, p == wsFile || p == t.HostWorkspaceFile); err != nil {
+			return nil, err
+		}
 		if err := c.apply(&f, p); err != nil {
 			return nil, err
 		}
@@ -402,6 +412,9 @@ func (c *Config) apply(f *File, src string) error {
 	}
 	if f.SSH != nil {
 		c.SSH, c.Sources["ssh"] = *f.SSH, src
+	}
+	if err := c.applyMounts(f.Mounts, src); err != nil {
+		return err
 	}
 	for _, k := range f.SSHKeys {
 		if !sshKeyRe.MatchString(strings.TrimSpace(k)) {
@@ -517,6 +530,8 @@ func (c *Config) Value(key string) string {
 			return "off"
 		}
 		return fmt.Sprintf("on (%s, %s, %s)", a.RoleARN, a.Region, a.Duration)
+	case "mounts":
+		return MountsText(c.Mounts)
 	case "policy.preset":
 		return c.Preset
 	case "policy.allow":
@@ -786,6 +801,7 @@ type settingsSection struct {
 	Disks       *DiskFile         `yaml:"disks,omitempty"`
 	Policy      *PolicyFile       `yaml:"policy,omitempty"`
 	Registries  *RegistriesFile   `yaml:"registries,omitempty"`
+	Mounts      []MountFile       `yaml:"mounts,omitempty"`
 	LockImages  map[string]string `yaml:"lock_images,omitempty"` // proposed by .msbx.lock
 }
 
@@ -793,7 +809,7 @@ type settingsSection struct {
 // settings plus its lock file's image pins ("" when there are none).
 func canonicalSettings(f *File, lockImages map[string]string) string {
 	sec := settingsSection{Runtime: f.Runtime, Image: f.Image, Docker: f.Docker, Ports: f.Ports,
-		Disks: f.Disks, Policy: f.Policy, Registries: f.Registries, LockImages: lockImages}
+		Disks: f.Disks, Policy: f.Policy, Registries: f.Registries, Mounts: f.Mounts, LockImages: lockImages}
 	if f.AutoForward != nil {
 		sec.AutoForward = f.AutoForward.Ranges
 		if sec.AutoForward == nil {
@@ -833,13 +849,13 @@ func (c *Config) gateSettings(h Host, f *File, src string, lockImages map[string
 		return err
 	}
 	c.Pending = append(c.Pending, Pending{Kind: "settings", File: src, Canon: canon, Hash: Hash(canon)})
-	f.Runtime, f.Image, f.Docker, f.Ports, f.AutoForward, f.Disks, f.Policy, f.Registries = nil, nil, nil, nil, nil, nil, nil, nil
+	f.Runtime, f.Image, f.Docker, f.Ports, f.AutoForward, f.Disks, f.Policy, f.Registries, f.Mounts = nil, nil, nil, nil, nil, nil, nil, nil, nil
 	// The last approved version applies instead (an edit, even one that
 	// breaks the file, never falls back to wider defaults).
 	if approvedCanon != "" && Hash(approvedCanon) == pin {
 		var sec settingsSection
 		if err := yaml.Unmarshal([]byte(approvedCanon), &sec); err == nil {
-			f.Runtime, f.Image, f.Docker, f.Ports, f.Disks, f.Policy, f.Registries = sec.Runtime, sec.Image, sec.Docker, sec.Ports, sec.Disks, sec.Policy, sec.Registries
+			f.Runtime, f.Image, f.Docker, f.Ports, f.Disks, f.Policy, f.Registries, f.Mounts = sec.Runtime, sec.Image, sec.Docker, sec.Ports, sec.Disks, sec.Policy, sec.Registries, sec.Mounts
 			if sec.AutoForward != nil {
 				f.AutoForward = &AutoForward{Ranges: sec.AutoForward}
 			}

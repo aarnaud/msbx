@@ -8,6 +8,7 @@
 //	boot  (default) boot a VM; report as one JSON line on stdout
 //	mkfs  build an ext4 image from a tarball, or an empty sparse one
 //	      (runs as the host-mapped uid, no capabilities, no VM)
+//	vfs   virtiofsd for one extra share, in its own sidecar (vfs.go)
 package main
 
 import (
@@ -56,6 +57,8 @@ func main() {
 	case "mkfs":
 		r := mkfs(args)
 		out, ok = r, r.OK
+	case "vfs": // extra-share sidecar (container or host-vfs namespace)
+		os.Exit(vfsMain(args))
 	case "vsock-bridge":
 		vsockBridge(args)
 		return
@@ -69,6 +72,10 @@ func main() {
 		os.Exit(hostLaunch(args))
 	case "host-child":
 		os.Exit(hostChild(args))
+	case "host-vfs": // runtime: host, an extra-share sidecar, through sudo
+		os.Exit(hostVfs(args))
+	case "host-vfs-child":
+		os.Exit(hostVfsChild(args))
 	case "host-kill":
 		os.Exit(hostKill(args))
 	case "host-registry":

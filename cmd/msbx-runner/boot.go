@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -58,6 +59,53 @@ type bootOptions struct {
 	guestUID    int
 	guestGID    int
 	consoleLog  string
+	extraFs     fsList // extra shares served by sidecars (--fs)
+}
+
+// fsList: --fs tag=T,socket=S (repeatable): an extra virtiofs share whose
+// virtiofsd runs in a sidecar listening on S (DESIGN.md §22).
+type fsList []chapi.FsConfig
+
+func (l *fsList) String() string { return "" }
+func (l *fsList) Set(v string) error {
+	var c chapi.FsConfig
+	for _, kv := range strings.Split(v, ",") {
+		k, val, _ := strings.Cut(kv, "=")
+		switch k {
+		case "tag":
+			c.Tag = val
+		case "socket":
+			c.Socket = val
+		default:
+			return fmt.Errorf("--fs: unknown key %q", k)
+		}
+	}
+	if !extraTagRe.MatchString(c.Tag) || c.Socket != filepath.Join("/run/msbx", proto.VfsDir, c.Tag+".sock") {
+		return fmt.Errorf("--fs %q: want tag=msbx-x<N>,socket=/run/msbx/%s/<tag>.sock", v, proto.VfsDir)
+	}
+	c.NumQueues, c.QueueSize, c.ID = 1, 1024, c.Tag
+	*l = append(*l, c)
+	return nil
+}
+
+var extraTagRe = regexp.MustCompile(`^msbx-x[0-9]{1,2}$`)
+
+// waitSockets: the sidecars were started before the runner; CH would retry
+// a missing socket until the boot timeout, so wait here with a clear error.
+func waitSockets(ctx context.Context, fs []chapi.FsConfig) error {
+	for _, f := range fs {
+		for {
+			if st, err := os.Stat(f.Socket); err == nil && st.Mode()&os.ModeSocket != 0 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("extra share %s: its sidecar never listened on %s", f.Tag, f.Socket)
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
+	return nil
 }
 
 type bootReport struct {
@@ -110,6 +158,7 @@ func boot(args []string) (rep bootReport) {
 	fs.IntVar(&o.guestUID, "guest-uid", -1, "uid of the guest user (for virtiofsd uid translation)")
 	fs.IntVar(&o.guestGID, "guest-gid", -1, "gid of the guest user (for virtiofsd gid translation)")
 	fs.StringVar(&o.consoleLog, "console-log", "", "guest console log (default <run-dir>/console.log)")
+	fs.Var(&o.extraFs, "fs", "extra share: tag=msbx-xN,socket=/run/msbx/vfs/msbx-xN.sock (repeatable; virtiofsd runs in a sidecar)")
 	_ = fs.Parse(args)
 
 	rep.TimingsMs = map[string]float64{}
@@ -369,6 +418,16 @@ func boot(args []string) (rep bootReport) {
 	var fsCfg []chapi.FsConfig
 	if vfsSock != "" {
 		fsCfg = []chapi.FsConfig{{Tag: proto.WorkspaceTag, Socket: vfsSock, NumQueues: 1, QueueSize: 1024, ID: "workspace"}}
+	}
+	if len(o.extraFs) > 0 {
+		wctx, wcancel := context.WithTimeout(bootCtx, 10*time.Second)
+		err := waitSockets(wctx, o.extraFs)
+		wcancel()
+		if err != nil {
+			return fail(ctxErr(err))
+		}
+		fsCfg = append(fsCfg, o.extraFs...)
+		mark("extra_shares_ready")
 	}
 	cfg := &chapi.VmConfig{
 		Cpus:    &chapi.CpusConfig{BootVcpus: o.cpus, MaxVcpus: o.cpus},

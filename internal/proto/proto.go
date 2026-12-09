@@ -105,6 +105,9 @@ type GuestConfig struct {
 	SSHAuthorizedKey  string   `json:"ssh_authorized_key,omitempty"`
 	SSHAcceptEnv      []string `json:"ssh_accept_env,omitempty"`
 	WorkspaceReadOnly bool     `json:"workspace_ro,omitempty"`
+	// Mounts: extra virtiofs shares (mounts:), each at its host-identical
+	// path, nodev,nosuid.
+	Mounts []GuestMount `json:"mounts,omitempty"`
 
 	// AgentsMD: instructions for coding agents, written to
 	// /etc/msbx/AGENTS.md and linked from the guest user's home.
@@ -117,6 +120,18 @@ type GuestConfig struct {
 
 // WorkspaceTag is the virtiofs tag of the workspace share.
 const WorkspaceTag = "workspace"
+
+// GuestMount: one extra share for the init (or the agent, when hot-added).
+type GuestMount struct {
+	Tag      string `json:"tag"`
+	Path     string `json:"path"`
+	ReadOnly bool   `json:"ro,omitempty"`
+}
+
+// VfsDir: the run dir's subdirectory holding the extra shares' vhost-user
+// sockets (0770, the host user's: the sidecars listen there as the host
+// user, the VMM connects through the host group it already has).
+const VfsDir = "vfs"
 
 // Sockets the runner (supervisor) serves in the per-VM run dir.
 const (

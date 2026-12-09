@@ -480,6 +480,7 @@ func hostKill(args []string) int {
 			}
 		}
 	}
+	killVfs(*name, uid) // its extra-share sidecars (they also end when the VMM goes)
 	_ = inRoot(*root, "", "/usr/sbin/nft", "delete", "table", "inet", nftTable(*name))
 	delVeth(vethName(*name))
 	_ = os.Remove(pidFile)
