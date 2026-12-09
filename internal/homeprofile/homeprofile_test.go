@@ -133,6 +133,19 @@ func TestClaudeCredentials(t *testing.T) {
 	}
 }
 
+func TestSecretDataPlaceholders(t *testing.T) {
+	for in, refused := range map[string]bool{
+		"aws configure: AKIAIOSFODNN7EXAMPLE":                 false, // AWS docs
+		"key AKIAI44QH8DHBEXAMPLE and AKIAIOSFODNN7EXAMPLE":   false,
+		"leaked AKIAZ3MXQ7R2LPW4KD8N":                         true,
+		"doc AKIAIOSFODNN7EXAMPLE, then AKIAZ3MXQ7R2LPW4KD8N": true, // a real one after an example
+	} {
+		if got := secretData([]byte(in)) != ""; got != refused {
+			t.Errorf("%q: refused %v, want %v", in, got, refused)
+		}
+	}
+}
+
 func TestSymlinkedItemRefused(t *testing.T) {
 	home := t.TempDir()
 	write(t, home, "real/x", "1", 0o644)

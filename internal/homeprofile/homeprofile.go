@@ -160,12 +160,19 @@ func secretData(b []byte) string {
 		return ""
 	}
 	for _, re := range secretContent {
-		if re.Match(b) {
-			return "content looks like a credential (" + re.String() + ")"
+		for _, m := range re.FindAllIndex(b, -1) {
+			if !placeholder(b[m[0]:m[1]]) {
+				return "content looks like a credential (" + re.String() + ")"
+			}
 		}
 	}
 	return ""
 }
+
+// placeholder: a documented example value, not a credential (AWS's
+// AKIAIOSFODNN7EXAMPLE and the like: real keys are random, and do not
+// spell EXAMPLE).
+func placeholder(m []byte) bool { return bytes.Contains(m, []byte("EXAMPLE")) }
 
 // GitConfig is the guest's .gitconfig: identity only (no credential helpers,
 // URL rewrites, hooks, aliases or signing keys from the host's).
