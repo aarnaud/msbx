@@ -67,9 +67,10 @@ const ClaudeCredentials = ".credentials.json"
 
 // ManagedClaude: Claude Code config the guest gets fresh at every start
 // (replaced from the profile, or removed): settings that can run commands,
-// hooks, skills, commands, agents, plugins. Sessions (projects/, history,
+// hooks, skills, commands, agents, plugins, rules (instructions loaded in
+// every session). Sessions (projects/, history,
 // todos) are not managed and persist.
-var ManagedClaude = []string{"settings.json", "settings.local.json", "CLAUDE.md", "skills", "commands", "agents", "hooks", "plugins", "output-styles"}
+var ManagedClaude = []string{"settings.json", "settings.local.json", "CLAUDE.md", "skills", "commands", "agents", "hooks", "plugins", "output-styles", "rules"}
 
 var secretDirs = map[string]bool{".ssh": true, ".gnupg": true, ".aws": true, ".azure": true, ".kube": true, ".docker": true, ".password-store": true, ".gcloud": true}
 var secretNames = map[string]bool{
