@@ -106,11 +106,11 @@ out=$(G 'cat $CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl $CLAUDE_CONFIG_DIR/history
 check "session transcript and history survive msbx rm" bash -c "grep -q hello <<<\"\$1\" && grep -q h1 <<<\"\$1\"" _ "$out"
 
 # --- 4. Guest tampering does not outlive the VM run --------------------------------------------
-G 'cd $CLAUDE_CONFIG_DIR && echo "{\"hooks\":{\"Stop\":[]},\"model\":\"evil\"}" > settings.json && mkdir -p skills/evil hooks && echo x > skills/evil/SKILL.md && echo x > hooks/h && echo tampered > ~/.config/nvim/init.lua && echo "[user]" > ~/.gitconfig' >/dev/null
+G 'cd $CLAUDE_CONFIG_DIR && echo "{\"hooks\":{\"Stop\":[]},\"model\":\"evil\"}" > settings.json && mkdir -p skills/evil hooks rules && echo x > skills/evil/SKILL.md && echo x > hooks/h && echo x > rules/evil.md && echo tampered > ~/.config/nvim/init.lua && echo "[user]" > ~/.gitconfig' >/dev/null
 "$M" stop --image "$image" >/dev/null 2>&1
-out=$(G 'cat $CLAUDE_CONFIG_DIR/settings.json; ls $CLAUDE_CONFIG_DIR/skills; ls $CLAUDE_CONFIG_DIR/hooks 2>&1; cat ~/.config/nvim/init.lua; git config --global user.name')
+out=$(G 'cat $CLAUDE_CONFIG_DIR/settings.json; ls $CLAUDE_CONFIG_DIR/skills; ls $CLAUDE_CONFIG_DIR/hooks $CLAUDE_CONFIG_DIR/rules 2>&1; cat ~/.config/nvim/init.lua; git config --global user.name')
 check "tampered settings.json reset at the next start" bash -c "grep -q opus <<<\"\$1\" && ! grep -q 'evil\|hooks\"' <<<\"\$1\"" _ "$out"
-check "planted skill and hook removed" bash -c "! grep -q '^evil$' <<<\"\$1\" && grep -q 'No such file' <<<\"\$1\"" _ "$out"
+check "planted skill, hook and rule removed" bash -c "! grep -q '^evil$' <<<\"\$1\" && [ \$(grep -c 'No such file' <<<\"\$1\") = 2 ]" _ "$out"
 check "profile files restored (init.lua, .gitconfig)" bash -c "grep -q 'set number' <<<\"\$1\" && grep -q 'Test User' <<<\"\$1\"" _ "$out"
 check "sessions untouched by the reset" bash -c "$(declare -f G); M='$M' image='$image'; G 'cat \$CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl' | grep -q hello"
 
@@ -177,6 +177,18 @@ printf 'home:\n  files: ["~/.ssh"]\n' > .msbx.yaml
 out=$("$M" exec --image "$image" -T -- true 2>&1)
 check "home: in a workspace .msbx.yaml is refused ($(cut -c1-80 <<<"$out"))" grep -q 'only accepted in' <<<"$out"
 rm -f .msbx.yaml
+
+# --- 9. msbx claude memory: the VM's memory, read on the host, imported on request ------------
+G "printf -- '- PROJECT-MEMORY\n- VM-ADDED\n' > $q/memory/MEMORY.md; printf 'hidden\033[2Kshown\n' > $q/memory/note.md; ln -sf /etc/passwd $q/memory/pw.md" >/dev/null
+out=$("$M" claude memory --image "$image" 2>&1)
+check "claude memory: shows the changed and new files, control characters visible" bash -c "grep -q '^+- VM-ADDED' <<<\"\$1\" && grep -q 'note.md (new' <<<\"\$1\" && grep -qF 'hidden\\x{1b}[2Kshown' <<<\"\$1\" && ! grep -q 'pw.md\|root:' <<<\"\$1\"" _ "$out"
+check "...and changes nothing on the host" test "$before" = "$(snapshot)"
+out=$("$M" claude memory import nope.md --image "$image" 2>&1)
+check "import of a file the VM does not have: refused" grep -q 'not in the VM' <<<"$out"
+"$M" claude memory import note.md --image "$image" >/dev/null 2>&1
+check "import NAME: that file only" bash -c "[ -f '$P/memory/note.md' ] && ! grep -q VM-ADDED '$P/memory/MEMORY.md' && [ ! -e '$P/memory/pw.md' ]"
+"$M" claude memory import --all --image "$image" >/dev/null 2>&1
+check "import --all: the rest" grep -q VM-ADDED "$P/memory/MEMORY.md"
 
 echo "---- $pass passed, $fail failed"
 [ "$fail" = 0 ]

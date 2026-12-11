@@ -1321,7 +1321,7 @@ host-side credential injection (the spec's later MITM phase) would remove even t
     session folders match across VMs.
 - **Managed config is reset at every start:**
   - `settings.json`, `settings.local.json`, `CLAUDE.md`, `skills`, `commands`, `agents`,
-    `hooks`, `plugins` and `output-styles` are removed, then reinstalled from the profile;
+    `hooks`, `plugins`, `output-styles` and `rules` are removed, then reinstalled from the profile;
   - files the previous profile put in the home directory, tracked in a manifest, are removed too.
 
   Anything the agent planted there (a hook, a skill, a plugin) does not outlive the VM run.
@@ -1360,20 +1360,36 @@ in the VM and its auto-memory (`memory/`) applies there:
   inside the sandbox, and a compromised agent could have shaped them, a prompt-injection
   path out of the VM.
 
+`msbx claude memory` brings back this workspace's auto-memory (`memory/*.md`), but only
+after the user has read it. The host's Claude Code loads `MEMORY.md` in every session of the
+project, so an automatic copy would be a prompt injection that persists on the host; memory
+files are short notes, unlike transcripts, so they can be read first:
+- `msbx claude memory` shows a unified diff of each new or changed file, VM against host, and
+  writes nothing. Control characters, DEL, the C1 range, invalid UTF-8 and the bidi overrides
+  are shown as `\x{NN}`, with a warning, so an escape sequence cannot hide a line from review;
+- `msbx claude memory import NAME...` (or `--all`) copies those files to
+  `~/.claude/projects/<key>/memory/` (0600, through a temporary name and a rename). Files the
+  VM deleted stay on the host;
+- from the guest's export tar (untrusted), only `projects/<key>/memory/<name>.md` is taken:
+  this workspace's key, a regular file, a plain name (`[A-Za-z0-9][A-Za-z0-9._-]*.md`, no
+  subfolder), at most 256 KiB. The guest skips symlinks, as for transcripts.
+
 ### Not covered
 - `msbx run --once` VMs get no profile: they have no session agent.
 - Sharing one Claude state across workspaces is deliberately not offered. Whatever one VM's
   agent installed would load in every other VM.
 
-### Tested (`test/home.sh`, 25 checks, throwaway HOME)
+### Tested (`test/home.sh`, 47 checks, throwaway HOME)
 - refusals and sanitizing, and that the guest holds identity-only git;
 - the merged CLAUDE.md, the copied skills and an executable script;
 - the token reaching the session but no guest disk;
 - sessions surviving `rm`;
-- tampering (settings, hooks, skill, a profile file, `.gitconfig`) reset at the next start,
+- tampering (settings, hooks, skill, rule, a profile file, `.gitconfig`) reset at the next start,
   with sessions kept;
 - `home sync`;
 - export (transcripts only, a planted symlink and other files not exported);
+- `claude memory`: the diff with an escape sequence made visible, nothing written until
+  `import`, one file or `--all`, a planted symlink not taken;
 - the clean rules;
 - the host home byte-for-byte unchanged, and `home:` refused in a workspace file.
 

@@ -77,6 +77,8 @@ Disks (phase i):
   ssh-proxy NAME.msbx       ProxyCommand used by that config
   home show | sync          the home profile (config home:, user config only) sent to the guest at every start
   claude export DIR         copy the guest's Claude Code transcripts to DIR (read-only use)
+  claude memory [import NAME...|--all]
+                            diff this project's Claude auto-memory in the VM against the host's; import what you read
   doctor                    check KVM, Docker, the runner image (checksums), disk space, risky settings
   disk ls                   every msbx disk: apparent and allocated size, path; host free space
   cache-disk reset [--yes] [--stop]

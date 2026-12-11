@@ -144,25 +144,47 @@ func cmdHome(ctx context.Context, args []string) error {
 	return nil
 }
 
-// cmdClaude: msbx claude export DIR. A read-only copy of the transcripts
-// (projects/**/*.jsonl) for reading or archiving. Do not resume them with
-// Claude Code on the host: they were written inside the sandbox.
+// cmdClaude: msbx claude export DIR | msbx claude memory [import ...].
 func cmdClaude(ctx context.Context, args []string) error {
-	if len(args) < 2 || args[0] != "export" {
-		return errors.New("usage: msbx claude export DIR")
+	if len(args) > 0 && args[0] == "memory" {
+		return cmdClaudeMemory(ctx, args[1:])
 	}
-	cf, fs := parseWS("claude export", args[2:])
-	_ = fs.Parse(args[2:])
-	dir := args[1]
+	if len(args) < 2 || args[0] != "export" {
+		return errors.New("usage: msbx claude export DIR | msbx claude memory [import NAME...|--all]")
+	}
+	return cmdClaudeExport(ctx, args[1], args[2:])
+}
+
+// cmdClaudeExport: a read-only copy of the transcripts (projects/**/*.jsonl)
+// for reading or archiving. Do not resume them with Claude Code on the
+// host: they were written inside the sandbox.
+func cmdClaudeExport(ctx context.Context, dir string, args []string) error {
+	cf, fs := parseWS("claude export", args)
+	_ = fs.Parse(args)
 	e, err := newVMEnv(ctx, cf)
 	if err != nil {
 		return err
 	}
 	defer e.close()
-	if _, err := e.ensure(ctx); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	n := 0
+	err = e.claudeExport(ctx, func(r io.Reader) (err error) {
+		n, err = extractTranscripts(r, dir)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d transcripts exported to %s (read them; do not resume them with Claude Code on the host)\n", n, dir)
+	return nil
+}
+
+// claudeExport starts the VM if needed and hands the guest's export tar
+// (untrusted) to read.
+func (e *vmEnv) claudeExport(ctx context.Context, read func(io.Reader) error) error {
+	if _, err := e.ensure(ctx); err != nil {
 		return err
 	}
 	pr, pw := io.Pipe()
@@ -172,16 +194,12 @@ func cmdClaude(ctx context.Context, args []string) error {
 		pw.CloseWithError(err)
 		errc <- err
 	}()
-	n, err := extractTranscripts(pr, dir)
+	err := read(pr)
 	pr.Close()
 	if derr := <-errc; derr != nil && err == nil {
 		err = derr
 	}
-	if err != nil {
-		return err
-	}
-	fmt.Printf("%d transcripts exported to %s (read them; do not resume them with Claude Code on the host)\n", n, dir)
-	return nil
+	return err
 }
 
 // extractTranscripts unpacks a tar written by the guest: untrusted. Regular

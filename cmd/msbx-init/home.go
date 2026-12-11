@@ -381,8 +381,9 @@ func homeInstall(args []string) error {
 	return os.WriteFile(manifest, []byte(strings.Join(installed, "\n")+"\n"), 0o600)
 }
 
-// claudeExport: projects/**/*.jsonl as a tar on stdout. Regular files only;
-// symlinks are skipped, never followed.
+// claudeExport: projects/**/*.jsonl, and the auto-memory files
+// (projects/<key>/memory/*.md, for msbx claude memory), as a tar on stdout.
+// Regular files only; symlinks are skipped, never followed.
 func claudeExport(args []string) error {
 	cd := childFlags(args)["claude"]
 	root := filepath.Join(cd, "projects")
@@ -395,7 +396,7 @@ func claudeExport(args []string) error {
 			}
 			return err
 		}
-		if d.Type()&fs.ModeSymlink != 0 || d.IsDir() || !strings.HasSuffix(p, ".jsonl") {
+		if d.Type()&fs.ModeSymlink != 0 || d.IsDir() || !(strings.HasSuffix(p, ".jsonl") || isMemoryFile(root, p)) {
 			return nil
 		}
 		fh, err := os.OpenFile(p, os.O_RDONLY|unix.O_NOFOLLOW, 0)
@@ -421,6 +422,13 @@ func claudeExport(args []string) error {
 		return err
 	}
 	return tw.Close()
+}
+
+// isMemoryFile: <projects>/<key>/memory/<name>.md.
+func isMemoryFile(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	c := strings.Split(rel, string(filepath.Separator))
+	return err == nil && len(c) == 3 && c[1] == "memory" && strings.HasSuffix(c[2], ".md")
 }
 
 // childMain: the init binary started in a child mode. Returns false if

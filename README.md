@@ -152,7 +152,9 @@ home:
 Your git name and email come along; credential helpers and signing keys don't. Claude Code
 sessions live on the workspace's cache disk and survive `msbx rm`. Settings, hooks and skills
 are reset from your profile at every start. `msbx home show` previews the profile;
-`msbx claude export DIR` copies transcripts out to read.
+`msbx claude export DIR` copies transcripts out to read. `msbx claude memory` shows what the
+agent added to this project's auto-memory; `msbx claude memory import NAME...` copies the files
+you have read to the host.
 
 Editors over SSH (Zed, VS Code Remote-SSH): if the image has `openssh-server`,
 each VM runs it on its own loopback. You reach it through msbx's sockets, with no
