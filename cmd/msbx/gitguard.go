@@ -87,7 +87,9 @@ func (e *vmEnv) guardAttach() {
 
 // guardAfterStop: the VM is gone: one last check, from the saved state.
 func (e *vmEnv) guardAfterStop() {
-	if e.cfg.GitGuard == gitguard.ModeOff {
+	// e.cfg is nil for rm --id (no workspace to load it from): the saved
+	// state's mode then decides.
+	if e.cfg != nil && e.cfg.GitGuard == gitguard.ModeOff {
 		return
 	}
 	s, err := gitguard.Load(e.guardPath())
