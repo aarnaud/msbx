@@ -57,8 +57,8 @@ check "rw share: owned by the host user" bash -c "[ \"\$(stat -c %u '$top/librw/
 echo host-edit > "$top/librw/fromhost"
 out=$(G "cat $top/librw/fromhost")
 check "rw share: host edits are seen in the guest" has "host-edit"
-G "echo x > $top/librw/.git/hooks/post-checkout" >/dev/null
-check "rw share: .git is writable like the rest (as in the workspace)" test -e "$top/librw/.git/hooks/post-checkout"
+G "echo x > $top/librw/.git/description" >/dev/null
+check "rw share: .git is writable like the rest (hooks: test/gitguard.sh)" grep -q x "$top/librw/.git/description"
 
 # --- Isolation ---------------------------------------------------------------------------
 if ! is_host; then

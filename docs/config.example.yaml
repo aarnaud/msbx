@@ -135,6 +135,19 @@ ssh: true
 ssh_keys: []
 #  - "ssh-ed25519 AAAAC3Nza... me@laptop"
 
+# --- Git guard ---------------------------------------------------------------------------
+
+# NOT IN .msbx.yaml. The workspace and read-write shares are watched for
+# what the host's git would run: hooks (.git/hooks/*) and config entries
+# that run commands (core.fsmonitor, core.hooksPath, aliases, filters...).
+#   quarantine: move such hooks to .git/msbx-quarantine/<time>/ and remove
+#               such config entries (the file is saved there first)
+#   warn:       report only
+#   off
+# Reported at your next msbx command; `msbx git-guard` lists them and
+# `msbx git-guard restore N` undoes one.
+git_guard: quarantine
+
 # --- Extra host directories ------------------------------------------------------------
 
 # Other directories of yours shared with the VM, at the same path, next to

@@ -1887,7 +1887,8 @@ work and commit in them from the VM. The consequence is the workspace's: the gue
 `.git/hooks/*` or `core.hooksPath`, which the host's git would run there. Share a repo
 read-only when that is not acceptable. A first version bound `.git` read-only in the sidecar
 (`git: rw` opted out); it was dropped: it broke the main use (commits), needed a second bind
-and its own options, and left the workspace and nested repositories open anyway.
+and its own options, and left the workspace and nested repositories open anyway. The git
+guard (§24) moves such hooks and config entries aside within seconds.
 
 ### Configuration and trust
 - `mounts:` entries are a path or `{path, mode: ro|rw}`, read-only by default. They
@@ -1932,3 +1933,49 @@ They cover:
   directory that does not exist; `config show`;
 - live mount and umount (busy, then `--force`), `--save`;
 - no sidecar left after stop or rm.
+
+## 24. Git guard
+
+The workspace and the read-write shares are writable by the guest, `.git` included (§23):
+the guest can write what the host's git runs there. Hooks (`.git/hooks/*`) and config
+entries that run commands (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`,
+`core.pager`, aliases, filter and diff drivers, `credential.helper`, `gpg.program`...)
+are the usual way from a poisoned dependency or a prompt injection to the host: an
+editor's git integration runs `core.fsmonitor` without any action from the user. Making
+`.git` read-only was tried and dropped (§23). The guard watches instead.
+
+- **Baseline** before the VM can write: at start, of the workspace and every read-write
+  share (`internal/gitguard`); `msbx mount --rw` takes the share's before the guest sees
+  it. What changed while the VM was stopped is the host's: the next start takes it as is.
+- **Checks**: every 5 s by the VM's host daemon (`__hostd`, slower when a check is slow),
+  once more after `msbx stop`/`rm`, when a share is unmounted, and after a `msbx run`.
+  Repositories are found under each root (8 levels, dependency and build directories
+  skipped), with the git dirs that `.git` files and links name (submodules, worktrees, a
+  moved `.git`). For each git dir: the hooks (not `*.sample`), the hooks directory itself
+  (replaced by a link), and `config`, `config.worktree`, `worktrees/*/config.worktree`,
+  read by the host's own git (`git config --file F --list --null --no-includes`, in `/`,
+  without system or global config).
+- **What is flagged**: a new or changed hook; a new config entry whose key is not on a list
+  of harmless ones (`internal/gitguard/keys.go`: `branch.*`, `remote.*.url/fetch`,
+  `user.name/email`, plain `core.*` settings, git-lfs's own filter...). The list is of what
+  is harmless, so a missing key is a false alarm, not a hole. A `.git` file or link the
+  guest wrote that names a directory outside the shared ones is reported. Without git on
+  the host, a changed config is only reported (nothing there would run it).
+- **What is done** (`git_guard:`, user or host workspace config only, never `.msbx.yaml`):
+  `quarantine` (default) moves the hook to `<git dir>/msbx-quarantine/<time>/hooks/` and
+  removes the flagged entries (`git config --fixed-value --unset-all`) after saving the
+  file there; `warn` only reports; `off`. The state after that is the new baseline: each
+  change is reported once, at the next msbx command (and in `__hostd`'s log).
+  `msbx git-guard` lists the findings, `msbx git-guard restore N` puts one back and takes
+  it into the baseline. State and findings: `<data dir>/gitguard/<id>.json`, out of the
+  VM dir the runner mounts.
+- **Host hook managers**: their scripts are tracked files the guest edits as part of its
+  work (`core.hooksPath` directory, husky's `.husky/`, `.pre-commit-config.yaml` when
+  pre-commit's hook is installed). A change is reported, never moved.
+
+Limits: it detects, it does not prevent. Between a write and the next check, git on the
+host can run what was written; committing from inside the VM (msbx ssh) avoids that. A
+host change to hooks or config during a session is flagged like a guest one (they cannot
+be told apart: files the guest writes belong to the host user); `restore` takes it back.
+Beyond git, anything the host runs from the repository (direnv's `.envrc`, editor tasks,
+`Makefile`, `package.json` scripts) stays the user's to review.
