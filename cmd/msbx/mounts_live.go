@@ -119,8 +119,14 @@ func cmdMountLive(args []string) error {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	if !s.ReadOnly {
+		e.guardShare(s.Path, true) // its baseline, before the VM can write
+	}
 	req := proto.ControlRequest{Op: "fs-add", Name: s.Tag, Path: s.Path, ReadOnly: s.ReadOnly}
 	if err := controlReqT(e.runDir, req, nil, 45*time.Second); err != nil {
+		if !s.ReadOnly {
+			e.guardShare(s.Path, false)
+		}
 		e.removeSidecar(ctx, i)
 		return fmt.Errorf("%s: %w", r, err)
 	}
@@ -190,6 +196,9 @@ func cmdUmount(args []string) error {
 	var n int
 	fmt.Sscanf(s.Tag, "msbx-x%d", &n)
 	e.removeSidecar(ctx, n) // its virtiofsd has exited with the device
+	if !s.ReadOnly {
+		e.guardShare(s.Path, false)
+	}
 	if err := writeShares(e.vmDir, append(cur[:idx:idx], cur[idx+1:]...)); err != nil {
 		return err
 	}

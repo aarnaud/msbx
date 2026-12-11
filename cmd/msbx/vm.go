@@ -220,6 +220,7 @@ func (e *vmEnv) ensure(ctx context.Context) (started bool, err error) {
 			fmt.Fprintf(os.Stderr, "msbx: warning: %s/.msbx.yaml has unapproved changes (msbx trust); the running VM keeps the settings it started with\n", e.ws)
 		}
 		if _, err := control(e.runDir, "status", 2*time.Second); err == nil {
+			e.guardAttach()
 			return false, nil
 		}
 		// Running but not answering: probably still booting (started by
@@ -437,6 +438,10 @@ func (e *vmEnv) start(ctx context.Context) error {
 	}
 	fsArgs, gmounts := shareArgs(shares)
 	gcfg.Mounts = gmounts
+	// The git guard's baseline, before the VM can write.
+	if err := e.guardStart(shares); err != nil {
+		fmt.Fprintf(os.Stderr, "msbx: warning: %v\n", err)
+	}
 	if err := e.startSidecars(ctx, shares, int(gcfg.UID), int(gcfg.GID)); err != nil {
 		return err
 	}

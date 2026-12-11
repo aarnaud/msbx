@@ -42,6 +42,9 @@ Workspace VM (phases a-d):
                             share a directory with the running VM now (--save: and at every start)
   umount PATH [--force] [--save]
                             stop sharing it (--force: even while in use in the guest)
+  git-guard [ls] | restore N... | restore --all
+                            hooks and command-running git config the VM wrote, moved aside
+                            (git_guard: quarantine|warn|off); restore undoes one
 
 Cloud credentials (workload identity; off by default):
   identity init [gcp|aws]   create this host's signing key and host_id; print the cloud-side setup
@@ -128,6 +131,8 @@ func main() {
 		err = cmdMount(os.Args[2:])
 	case "umount":
 		err = cmdUmount(os.Args[2:])
+	case "git-guard":
+		err = cmdGitGuard(ctx, os.Args[2:])
 	case "ls":
 		err = cmdLs(ctx, os.Args[2:])
 	case "config":

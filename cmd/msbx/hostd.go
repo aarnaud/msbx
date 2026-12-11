@@ -21,6 +21,7 @@ import (
 
 	"msbx/internal/client"
 	"msbx/internal/fwd"
+	"msbx/internal/gitguard"
 	"msbx/internal/proto"
 	"msbx/internal/session"
 )
@@ -51,13 +52,16 @@ type hostdRequest struct {
 	Quiet    bool      `json:"quiet,omitempty"` // add: already-existing forward is not an error
 	// identity-set: the VM's identity state (hostd_identity.go).
 	Identity *identityState `json:"identity,omitempty"`
+	// guard-*: the git guard (gitguard.go).
+	Guard *guardReq `json:"guard,omitempty"`
 }
 
 type hostdResponse struct {
-	OK       bool          `json:"ok"`
-	Error    string        `json:"error,omitempty"`
-	Forward  *forwardInfo  `json:"forward,omitempty"`
-	Forwards []forwardInfo `json:"forwards,omitempty"`
+	OK       bool               `json:"ok"`
+	Error    string             `json:"error,omitempty"`
+	Forward  *forwardInfo       `json:"forward,omitempty"`
+	Forwards []forwardInfo      `json:"forwards,omitempty"`
+	Findings []gitguard.Finding `json:"findings,omitempty"`
 }
 
 type forwardInfo struct {
@@ -181,6 +185,10 @@ type hostd struct {
 	auto        []portRng
 	done        chan struct{}
 	id          *idService // workload identity (hostd_identity.go)
+	// The git guard (gitguard.go), under gmu: checks take seconds.
+	gmu       sync.Mutex
+	guard     *gitguard.State
+	guardFile string
 }
 
 type forward struct {
@@ -214,6 +222,7 @@ func runHostd(args []string) error {
 		ln.Close()
 	}()
 	go h.watch()
+	go h.guardLoop()
 	go h.sleepWatch()
 	for {
 		c, err := ln.Accept()
@@ -280,10 +289,18 @@ func (h *hostd) serve(c net.Conn) {
 			} else {
 				resp.OK = true
 			}
+		case "guard-init", "guard-off", "guard-add", "guard-rm", "guard-unseen", "guard-check", "guard-restore":
+			if r, err := h.guardOp(req); err != nil {
+				resp.Error = err.Error()
+			} else {
+				resp = *r
+			}
 		case "identity-clear":
 			h.identityClear()
 			resp.OK = true
 		case "shutdown":
+			h.gmu.Lock() // a guard check in progress ends first (it saves)
+			h.gmu.Unlock()
 			resp.OK = true
 			b, _ := json.Marshal(resp)
 			_, _ = c.Write(append(b, '\n'))
@@ -443,6 +460,7 @@ func (h *hostd) watch() {
 		if _, err := os.Stat(h.runDir); err != nil {
 			if gone++; gone >= 5 {
 				log.Printf("run dir %s gone, exiting", h.runDir)
+				h.guardCheck() // the VM is gone: what it wrote last
 				h.stop()
 				return
 			}

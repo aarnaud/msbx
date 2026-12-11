@@ -8,7 +8,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"msbx/internal/wsreg"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -21,10 +20,12 @@ import (
 	"msbx/internal/baseimage"
 	"msbx/internal/config"
 	"msbx/internal/dockerrt"
+	"msbx/internal/gitguard"
 	"msbx/internal/imgstore"
 	"msbx/internal/proto"
 	"msbx/internal/registry"
 	"msbx/internal/workspace"
+	"msbx/internal/wsreg"
 )
 
 func firstNonEmpty(a ...string) string {
@@ -403,6 +404,13 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 		wsArgs = append(wsArgs, "--workspace", ws,
 			"--guest-uid", strconv.Itoa(int(gcfg.UID)), "--guest-gid", strconv.Itoa(int(gcfg.GID)))
 	}
+	// The git guard (gitguard.go): baseline now, one check after the run.
+	var guard *gitguard.State
+	if ws != "" && runCfg.GitGuard != gitguard.ModeOff {
+		if r, err := filepath.EvalSymlinks(ws); err == nil {
+			guard = gitguard.New([]string{r}, runCfg.GitGuard)
+		}
+	}
 	t0 := time.Now()
 	out, errOut, code, err := vm.Run(ctx, dockerrt.RunnerSpec{
 		Name:          "msbx-run-" + id,
@@ -427,6 +435,11 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 		}, append(wsArgs, netArgs...)...),
 	})
 	total := time.Since(t0)
+	if guard != nil {
+		for _, f := range guard.Check() {
+			fmt.Fprintf(os.Stderr, "msbx: git guard: %s\n", f)
+		}
+	}
 	printConsole(filepath.Join(runDir, "console.log"))
 	if err != nil {
 		return 1, err

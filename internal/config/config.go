@@ -44,6 +44,10 @@ type File struct {
 	// Mounts: extra host directories shared with the guest at the same
 	// path (mounts.go). Sensitive in a workspace file (msbx trust).
 	Mounts []MountFile `yaml:"mounts"`
+	// GitGuard: what to do when the VM writes git hooks or command-running
+	// config in the repositories it can write (internal/gitguard):
+	// quarantine (default), warn, off. Not in a workspace file.
+	GitGuard *string `yaml:"git_guard"`
 }
 
 // HomeFile: what of the host user's home the guests get (user config only:
@@ -104,6 +108,7 @@ type Config struct {
 	Home        Home
 	SSH         bool
 	SSHKeys     []string
+	GitGuard    string // quarantine, warn, off
 	Identity    Identity
 	// Mounts: accumulated across files (user config, workspace file if
 	// approved, host workspace file); paths as written, relative ones made
@@ -168,9 +173,10 @@ func Defaults(h Host) *Config {
 		Runtime: "container", CPUs: cpus, MemoryMiB: mem, Image: DefaultImage,
 		UpperMiB: 50 << 10, DockerMiB: 100 << 10, CacheMiB: 50 << 10, FloorMiB: 10 << 10,
 		Preset: "balanced", DNSRefusal: "refused", Registries: defaultRegistries(),
-		Home:    Home{GitIdentity: true, ClaudeState: true},
-		SSH:     true,
-		Sources: map[string]string{},
+		Home:     Home{GitIdentity: true, ClaudeState: true},
+		SSH:      true,
+		GitGuard: "quarantine",
+		Sources:  map[string]string{},
 	}
 	for _, k := range Keys {
 		c.Sources[k] = SourceDefault
@@ -179,7 +185,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "mounts", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.include", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.claude_project", "identity.gcp", "identity.aws"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "mounts", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.include", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "git_guard", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.claude_project", "identity.gcp", "identity.aws"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -279,6 +285,9 @@ func LoadTrusted(h Host, workspace string, flags *File, t *Trust) (*Config, erro
 		dec.KnownFields(true)
 		if err := dec.Decode(&f); err != nil && err.Error() != "EOF" {
 			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		if f.GitGuard != nil && p == wsFile {
+			return nil, fmt.Errorf("%s: git_guard: is only accepted in %s or the host workspace file (a repository must not turn it off)", p, UserConfigPath())
 		}
 		if f.SSHKeys != nil && p != UserConfigPath() && p != t.HostWorkspaceFile {
 			return nil, fmt.Errorf("%s: ssh_keys: is only accepted in %s (keys grant access to every VM)", p, UserConfigPath())
@@ -421,6 +430,14 @@ func (c *Config) apply(f *File, src string) error {
 	if f.SSH != nil {
 		c.SSH, c.Sources["ssh"] = *f.SSH, src
 	}
+	if f.GitGuard != nil {
+		switch *f.GitGuard {
+		case "quarantine", "warn", "off":
+			c.GitGuard, c.Sources["git_guard"] = *f.GitGuard, src
+		default:
+			return fmt.Errorf("git_guard (%s): quarantine, warn or off", src)
+		}
+	}
 	if err := c.applyMounts(f.Mounts, src); err != nil {
 		return err
 	}
@@ -512,6 +529,8 @@ func (c *Config) Value(key string) string {
 		return FormatMiB(c.FloorMiB)
 	case "ssh":
 		return strconv.FormatBool(c.SSH)
+	case "git_guard":
+		return c.GitGuard
 	case "home.git_identity":
 		return strconv.FormatBool(c.Home.GitIdentity)
 	case "home.files":

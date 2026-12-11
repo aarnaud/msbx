@@ -201,7 +201,11 @@ func cmdStop(ctx context.Context, args []string) error {
 	}
 	defer e.close()
 	stopHostd(e.id) // forwards are removed on stop
-	return e.stop(ctx)
+	if err := e.stop(ctx); err != nil {
+		return err
+	}
+	e.guardAfterStop()
+	return nil
 }
 
 // cmdRm stops the VM and deletes its disks (upper, docker). The cache disk
@@ -229,6 +233,7 @@ func cmdRm(ctx context.Context, args []string) error {
 	if err := e.stop(ctx); err != nil {
 		return err
 	}
+	e.guardAfterStop()
 	if err := os.RemoveAll(e.vmDir); err != nil {
 		return err
 	}
