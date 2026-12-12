@@ -108,7 +108,7 @@ locally on first use, or with `msbx build-base`; set
 every group below). It is a coding environment modelled on the agents-sandbox container:
 - Python with uv, Node LTS, Go, gh, the usual build and debug tools, and sshd;
 - Claude Code with Zed's ACP adapter, and LSPs;
-- more with `msbx build-base --with rust,docker,k8s,cloud,codex,gemini`.
+- more with `msbx build-base --with rust,docker,k8s,cloud,codex,gemini,t3code`.
 
 Use your own image with `image:` in `.msbx.yaml`, for example `FROM msbx-base`.
 
@@ -211,7 +211,7 @@ release's CI tested. `msbx version` shows all three. `msbx host-setup` is built 
 3. **acceptance:** enables `/dev/kvm` on the GitHub-hosted runner and runs
    `test/run-all.sh` against that image, in container mode.
 4. **base:** builds the `msbx-base` guest image twice with `msbx build-base`: default, and
-   full (`--with rust,docker,k8s,cloud,codex,gemini`). Each one is checked for its tools and
+   full (`--with rust,docker,k8s,cloud,codex,gemini,t3code`). Each one is checked for its tools and
    run through `test/base.sh` in a VM. On `main` each is pushed as an
    immutable candidate, `ghcr.io/<owner>/msbx-base:sha-<commit>[-full]`.
 5. **publish:** on `main`, pushes the tested image, unchanged apart from OCI labels, with a

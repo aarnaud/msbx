@@ -46,7 +46,7 @@ memory: 4G
 # pulled on first use; in a build from a checkout, msbx-base built locally
 # on first use (msbx build-base).
 # Published variants (ghcr.io/aarnaud/msbx-base): latest, full (rust,
-# docker, k8s, cloud, codex, gemini), <version>, <version>-full.
+# docker, k8s, cloud, codex, gemini, t3code), <version>, <version>-full.
 image: msbx-base
 #image: ghcr.io/aarnaud/msbx-base:latest     # no local build in a checkout either
 #image: ghcr.io/aarnaud/msbx-base:full
