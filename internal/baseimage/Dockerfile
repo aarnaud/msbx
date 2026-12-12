@@ -10,7 +10,7 @@
 #   and apt at its registry front at boot;
 # - the sandbox instructions (AGENTS.md, Claude's managed CLAUDE.md) are
 #   written by msbx at boot.
-# Heavier tool groups are opt-in: msbx build-base --with rust,docker,k8s,cloud,codex,gemini
+# Heavier tool groups are opt-in: msbx build-base --with rust,docker,k8s,cloud,codex,gemini,t3code
 #
 # Pins must match versions.env (checked by `go test ./internal/baseimage`).
 ARG DEBIAN_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
@@ -107,6 +107,20 @@ RUN pkgs=""; if [ -n "${WITH_CODEX}" ]; then pkgs="$pkgs @openai/codex"; fi; \
       if [ -n "${NPM_REGISTRY}" ]; then npm config set registry "${NPM_REGISTRY}" --global; fi; \
       npm install -g --no-fund --no-audit $pkgs && npm cache clean --force; \
       npm config delete registry --global || true; \
+    fi
+
+# t3code: T3 Code CLI (`t3`), a web GUI for coding agents. The npm `t3`
+# package is only a launcher that downloads this release tarball into ~/.t3
+# on first run; install the checksummed release instead. The executable
+# loads client/, lib/ and node_modules/ from beside it, so keep the tree.
+ARG WITH_T3CODE=""
+ARG T3CODE_VERSION=0.1.15
+ARG T3CODE_SHA256=ea80913cdfb6c823614cac110dc86b32dc7a9fb3369cedacea029ef08414e7a4
+RUN if [ -n "${WITH_T3CODE}" ]; then set -eu; \
+      curl -fsSL --retry 3 --retry-all-errors -o /tmp/t3.tgz "https://github.com/pingdotgg/t3code/releases/download/v${T3CODE_VERSION}/t3-${T3CODE_VERSION}-linux-x64.tar.gz"; \
+      echo "${T3CODE_SHA256}  /tmp/t3.tgz" | sha256sum -c -; \
+      mkdir -p /usr/local/lib/t3code; tar -C /usr/local/lib/t3code --strip-components=1 --no-same-owner -xzf /tmp/t3.tgz; rm /tmp/t3.tgz; \
+      printf '#!/bin/sh\nexec /usr/local/lib/t3code/t3 "$@"\n' > /usr/local/bin/t3; chmod 0755 /usr/local/bin/t3; \
     fi
 
 # rust: rustup (checksummed rustup-init) + stable toolchain + rust-analyzer.
