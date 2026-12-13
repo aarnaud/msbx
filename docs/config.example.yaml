@@ -205,6 +205,16 @@ home:
   # Claude Code state (sessions, history) on the workspace's cache disk, so
   # it survives msbx rm. false: in the guest home (lost on rm).
   claude_state: true
+  # T3 Code's data in the guest (when you use the VM as a T3 SSH environment):
+  #  - cache: ~/.t3 links to /var/cache/msbx/t3 on the cache disk; its
+  #    threads survive msbx rm, not rm --purge or cache-disk reset.
+  #  - workspace: the same, and ~/.t3/userdata (the threads database and
+  #    T3's keys) links to <workspace>/.t3/userdata, on the host with the
+  #    project: no reset loses them. msbx adds /.t3/ to .git/info/exclude.
+  #    Only that VM's T3 writes there; do not open it with your host's T3
+  #    (it was written in the sandbox). Also accepted in the host workspace
+  #    file, to enable it for one project.
+  t3_state: cache
   # Also send this workspace's own Claude Code project folder,
   # ~/.claude/projects/<the workspace path, each character other than a
   # letter or digit as -, e.g. ~/.claude/projects/-home-me-Devs-app: its sessions (to resume them in the

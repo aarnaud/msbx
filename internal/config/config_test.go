@@ -147,10 +147,10 @@ func TestHomeOnlyInUserConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Home.GitIdentity || len(c.Home.Files) != 1 || c.Home.EnvPassthrough[0] != "CLAUDE_CODE_OAUTH_TOKEN" || !c.Home.ClaudeState {
+	if c.Home.GitIdentity || len(c.Home.Files) != 1 || c.Home.EnvPassthrough[0] != "CLAUDE_CODE_OAUTH_TOKEN" || !c.Home.ClaudeState || c.Home.T3State != T3StateCache {
 		t.Errorf("home: %+v", c.Home)
 	}
-	for _, bad := range []string{"home:\n  files: [\"/etc/passwd\"]\n", "home:\n  files: [\"~/../x\"]\n", "home:\n  env_passthrough: [\"A=B\"]\n"} {
+	for _, bad := range []string{"home:\n  files: [\"/etc/passwd\"]\n", "home:\n  files: [\"~/../x\"]\n", "home:\n  env_passthrough: [\"A=B\"]\n", "home:\n  t3_state: true\n", "home:\n  t3_state: shared\n", "home:\n  t3_state: off\n"} {
 		_ = os.WriteFile(filepath.Join(xdg, "msbx", "config.yaml"), []byte(bad), 0o644)
 		if _, err := Load(Host{CPUs: 2, MemMiB: 8192}, ws, nil); err == nil {
 			t.Errorf("accepted %q", bad)

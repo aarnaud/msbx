@@ -156,6 +156,13 @@ are reset from your profile at every start. `msbx home show` previews the profil
 agent added to this project's auto-memory; `msbx claude memory import NAME...` copies the files
 you have read to the host.
 
+T3 Code over SSH (`ssh <name>.msbx` as a T3 environment, image built `--with t3code`): each VM
+runs its own T3 server, which the desktop reaches through an `ssh -L` tunnel (allowed to the
+VM's own loopback only; rerun `msbx ssh-config` after upgrading), with its own `~/.t3` on the
+cache disk. With `home.t3_state: workspace` its threads go to
+`<project>/.t3/userdata` on the host instead, so they survive `msbx rm --purge`; msbx adds
+`/.t3/` to `.git/info/exclude` (it holds T3's keys). Never open that folder with your host's T3.
+
 Editors over SSH (Zed, VS Code Remote-SSH): if the image has `openssh-server`,
 each VM runs it on its own loopback. You reach it through msbx's sockets, with no
 network port:

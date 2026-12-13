@@ -61,10 +61,20 @@ type HomeFile struct {
 	// installed only when the guest has none (default false).
 	ClaudeCredentials *bool `yaml:"claude_credentials"`
 	ClaudeState       *bool `yaml:"claude_state"` // Claude Code state on the cache disk (default true)
+	// T3State: where T3 Code keeps its data in the guest: cache (default:
+	// ~/.t3 on the cache disk) or workspace (also ~/.t3/userdata, its
+	// threads, in <workspace>/.t3/userdata on the host).
+	T3State *string `yaml:"t3_state"`
 	// ClaudeProject: also send this workspace's ~/.claude/projects/<key>
 	// (its sessions and auto-memory), newer file wins (default false).
 	ClaudeProject *bool `yaml:"claude_project"`
 }
+
+// home.t3_state values.
+const (
+	T3StateCache     = "cache"
+	T3StateWorkspace = "workspace"
+)
 
 // Home is the effective home profile.
 type Home struct {
@@ -73,6 +83,7 @@ type Home struct {
 	EnvPassthrough    []string
 	ClaudeHooks       bool
 	ClaudeState       bool
+	T3State           string // T3StateCache or T3StateWorkspace
 	ClaudeCredentials bool
 	ClaudeProject     bool
 }
@@ -173,7 +184,7 @@ func Defaults(h Host) *Config {
 		Runtime: "container", CPUs: cpus, MemoryMiB: mem, Image: DefaultImage,
 		UpperMiB: 50 << 10, DockerMiB: 100 << 10, CacheMiB: 50 << 10, FloorMiB: 10 << 10,
 		Preset: "balanced", DNSRefusal: "refused", Registries: defaultRegistries(),
-		Home:     Home{GitIdentity: true, ClaudeState: true},
+		Home:     Home{GitIdentity: true, ClaudeState: true, T3State: T3StateCache},
 		SSH:      true,
 		GitGuard: "quarantine",
 		Sources:  map[string]string{},
@@ -185,7 +196,7 @@ func Defaults(h Host) *Config {
 }
 
 // Keys in display order.
-var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "mounts", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.include", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "git_guard", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.claude_project", "identity.gcp", "identity.aws"}
+var Keys = []string{"runtime", "cpus", "memory", "image", "docker", "ports", "auto_forward", "mounts", "disks.upper", "disks.docker", "disks.cache", "disks.host_free_floor", "policy.preset", "policy.include", "policy.allow", "policy.dns_refusal", "registries.enabled", "registries.cooldown", "registries.cache", "ssh", "git_guard", "home.git_identity", "home.files", "home.env_passthrough", "home.claude_state", "home.t3_state", "home.claude_project", "identity.gcp", "identity.aws"}
 
 // UserConfigPath is ~/.config/msbx/config.yaml (XDG_CONFIG_HOME honoured).
 func UserConfigPath() string {
@@ -479,6 +490,14 @@ func (c *Config) apply(f *File, src string) error {
 		if h.ClaudeState != nil {
 			c.Home.ClaudeState, c.Sources["home.claude_state"] = *h.ClaudeState, src
 		}
+		if h.T3State != nil {
+			switch *h.T3State {
+			case T3StateCache, T3StateWorkspace:
+			default:
+				return fmt.Errorf("home.t3_state (%s): %q: cache or workspace", src, *h.T3State)
+			}
+			c.Home.T3State, c.Sources["home.t3_state"] = *h.T3State, src
+		}
 	}
 	if d := f.Disks; d != nil {
 		for _, x := range []struct {
@@ -539,6 +558,8 @@ func (c *Config) Value(key string) string {
 		return "[" + strings.Join(c.Home.EnvPassthrough, ", ") + "]"
 	case "home.claude_state":
 		return strconv.FormatBool(c.Home.ClaudeState)
+	case "home.t3_state":
+		return c.Home.T3State
 	case "home.claude_project":
 		return strconv.FormatBool(c.Home.ClaudeProject)
 	case "identity.gcp":

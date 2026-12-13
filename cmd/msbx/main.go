@@ -83,7 +83,7 @@ Disks (phase i):
   disk ls                   every msbx disk: apparent and allocated size, path; host free space
   cache-disk reset [--yes] [--stop]
                             recreate this workspace's cache disk empty (VM stopped)
-  cache-disk clean [--subdir cargo-target|cargo-registry|npm|pip|go|claude]... [--yes]
+  cache-disk clean [--subdir cargo-target|cargo-registry|npm|pip|go|claude|t3]... [--yes]
                             empty cache subdirectories in the guest, then trim
   cache-disk resize SIZE    grow the cache disk (online when the VM runs)
   config show               effective configuration and where each value comes from

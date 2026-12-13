@@ -98,6 +98,12 @@ type GuestConfig struct {
 	// ClaudeState: Claude Code's config dir on the cache disk
 	// (CLAUDE_CONFIG_DIR=/var/cache/msbx/claude), so sessions survive msbx rm.
 	ClaudeState bool `json:"claude_state,omitempty"`
+	// T3State: where T3 Code keeps its data (home.t3_state). "cache": ~/.t3
+	// links to /var/cache/msbx/t3, so its threads survive msbx rm.
+	// "workspace": that, and ~/.t3/userdata links to <Workspace>/.t3/userdata
+	// (the threads stay in the project folder on the host). Empty (msbx run,
+	// an older msbx): ~/.t3 is left alone.
+	T3State string `json:"t3_state,omitempty"`
 	// SSH: run the image's sshd on the guest loopback for msbx ssh-proxy
 	// (editors over SSH). SSHAuthorizedKey: msbx's public key; SSHAcceptEnv:
 	// variable names sessions may receive (home.env_passthrough).

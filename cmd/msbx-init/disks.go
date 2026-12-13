@@ -34,10 +34,10 @@ const (
 )
 
 // CacheSubdirs: fixed, documented layout of the cache disk.
-var CacheSubdirs = []string{"cargo-target", "cargo-registry", "npm", "pip", "go", "claude"}
+var CacheSubdirs = []string{"cargo-target", "cargo-registry", "npm", "pip", "go", "claude", "t3"}
 
 // cleanDefault: what `msbx cache-disk clean` empties without --subdir.
-// Claude Code sessions are not a cache: only when named.
+// Claude Code sessions and T3 Code's data are not a cache: only when named.
 var cleanDefault = []string{"cargo-target", "cargo-registry", "npm", "pip", "go"}
 
 // trimTarget is a mounted read-write filesystem we keep a directory fd on
@@ -80,8 +80,8 @@ func mountDisks(uid, gid uint32) error {
 				return fmt.Errorf("cache disk: %w", err)
 			}
 			_ = os.Lchown(p, int(uid), int(gid))
-			if d == "claude" {
-				_ = os.Chmod(p, 0o700) // sessions: the user's only
+			if d == "claude" || d == "t3" {
+				_ = os.Chmod(p, 0o700) // sessions, T3's keys: the user's only
 			}
 		}
 		addTrimTarget("cache", CacheMount)

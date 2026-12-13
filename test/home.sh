@@ -127,6 +127,20 @@ out=$("$M" claude export "$exp" --image "$image" 2>&1)
 check "claude export: the transcript ($(tail -1 <<<"$out" | cut -c1-40))" grep -q hello "$exp/projects/-ws/s1.jsonl"
 check "export skips symlinks and non-transcripts" bash -c "[ ! -e '$exp/projects/-ws/link.jsonl' ] && [ ! -e '$exp/projects/-ws/notes.txt' ] && ! grep -rq 'root:' '$exp'"
 
+# --- 6b. T3 Code: ~/.t3 on the cache disk; t3_state workspace keeps its threads in the project ---
+G 'mkdir -p ~/.t3/userdata && echo T3-CACHE > ~/.t3/userdata/statev2.sqlite' >/dev/null
+out=$(G 'readlink ~/.t3; stat -c %a /var/cache/msbx/t3')
+check "t3_state cache: ~/.t3 links to the cache disk (0700)" bash -c "[ \"\$(tr '\n' ' ' <<<\"\$1\")\" = '/var/cache/msbx/t3 700 ' ]" _ "$out"
+"$M" rm --image "$image" >/dev/null 2>&1
+check "t3_state cache: T3 threads survive msbx rm" bash -c "$(declare -f G); M='$M' image='$image'; G 'cat ~/.t3/userdata/statev2.sqlite' | grep -q T3-CACHE"
+sed -i 's/^home:$/home:\n  t3_state: workspace/' "$H/.config/msbx/config.yaml"
+"$M" stop --image "$image" >/dev/null 2>&1
+G 'echo T3-WS > ~/.t3/userdata/statev2.sqlite' >/dev/null
+check "t3_state workspace: threads written in <project>/.t3/userdata on the host (0700)" bash -c "grep -q T3-WS '$ws/.t3/userdata/statev2.sqlite' && [ \$(stat -c %a '$ws/.t3/userdata') = 700 ]"
+check "t3_state workspace: /.t3/ in .git/info/exclude, not tracked" bash -c "grep -qx '/.t3/' '$ws/.git/info/exclude' && [ -z \"\$(git -C '$ws' status --porcelain -- .t3)\" ]"
+sed -i '/^  t3_state: workspace$/d' "$H/.config/msbx/config.yaml"
+"$M" stop --image "$image" >/dev/null 2>&1
+
 # --- 7. cache-disk clean keeps sessions unless asked -------------------------------------------
 "$M" cache-disk clean --yes --image "$image" >/dev/null 2>&1
 check "cache-disk clean (all) keeps Claude sessions" bash -c "$(declare -f G); M='$M' image='$image'; G 'cat \$CLAUDE_CONFIG_DIR/projects/-ws/s1.jsonl' | grep -q hello"

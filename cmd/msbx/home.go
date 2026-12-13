@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"msbx/internal/client"
+	"msbx/internal/config"
 	"msbx/internal/homeprofile"
 	"msbx/internal/session"
 )
@@ -141,6 +142,12 @@ func cmdHome(ctx context.Context, args []string) error {
 		cd = "~/.claude in the guest (upper disk: lost on msbx rm)"
 	}
 	fmt.Println("claude:    " + cd)
+	switch e.cfg.Home.T3State {
+	case config.T3StateWorkspace:
+		fmt.Printf("t3:        ~/.t3 on the cache disk; ~/.t3/userdata (threads, T3's keys) in %s/.t3/userdata on the host, kept out of git by .git/info/exclude\n", e.ws)
+	default:
+		fmt.Println("t3:        ~/.t3 on the cache disk (/var/cache/msbx/t3: T3 Code threads survive msbx rm)")
+	}
 	return nil
 }
 

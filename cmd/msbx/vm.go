@@ -392,6 +392,13 @@ func (e *vmEnv) start(ctx context.Context) error {
 		Workspace:   e.ws,
 		// Claude state on the cache disk (sessions survive rm).
 		ClaudeState: e.cfg.Home.ClaudeState,
+		// T3 Code's ~/.t3 on the cache disk, its threads maybe in the workspace.
+		T3State: e.cfg.Home.T3State,
+	}
+	if e.cfg.Home.T3State == config.T3StateWorkspace {
+		if err := excludeT3(e.ws); err != nil {
+			fmt.Fprintf(os.Stderr, "msbx: t3_state: cannot add /.t3/ to .git/info/exclude: %v\n", err)
+		}
 	}
 	recordWorkspace(e.vmDir, e.ws) // <name>.msbx resolves even when the VM is stopped
 	_ = os.WriteFile(filepath.Join(e.vmDir, "image"), []byte(e.cfg.Image+"\n"), 0o660)

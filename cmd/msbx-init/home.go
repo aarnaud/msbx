@@ -38,6 +38,7 @@ import (
 
 const (
 	claudeCacheDir = CacheMount + "/claude"
+	t3CacheDir     = CacheMount + "/t3"
 	agentsMD       = "/etc/msbx/AGENTS.md"
 	manifestName   = ".msbx-home-manifest"
 )
@@ -48,6 +49,15 @@ func claudeDir(cfg *proto.GuestConfig, home string) string {
 		return claudeCacheDir
 	}
 	return filepath.Join(home, ".claude")
+}
+
+// t3Dir: where the guest's T3 Code keeps its data. T3 finds it as ~/.t3 (its
+// SSH launcher hardcodes $HOME/.t3), so on the cache disk ~/.t3 links there.
+func t3Dir(cfg *proto.GuestConfig, home string) string {
+	if cacheReady && cfg.T3State != "" {
+		return t3CacheDir
+	}
+	return filepath.Join(home, ".t3")
 }
 
 func guestHome(cfg *proto.GuestConfig) string { return envGet(buildEnv(cfg), "HOME") }
@@ -443,6 +453,8 @@ func childMain() bool {
 		err = homeInstall(os.Args[2:])
 	case "claude-export":
 		err = claudeExport(os.Args[2:])
+	case "t3-workspace-dirs":
+		err = t3WorkspaceDirs(os.Args[2:])
 	default:
 		return false
 	}
@@ -461,18 +473,100 @@ func linkClaudeHome(cfg *proto.GuestConfig, home string) {
 	if home == "" || home == "/" {
 		return
 	}
-	cd := claudeDir(cfg, home)
-	link := filepath.Join(home, ".claude")
-	if cd == link {
+	linkHomeDir(cfg, filepath.Join(home, ".claude"), claudeDir(cfg, home))
+}
+
+// linkT3Home: with T3 state on the cache disk, ~/.t3 points there. With
+// t3_state workspace, ~/.t3/userdata (T3's threads database and keys) also
+// points to <workspace>/.t3/userdata: the threads stay with the project on
+// the host. The runtime T3 downloads, its tools and worktrees stay on the
+// cache disk (worktrees nested in the project would confuse its tools).
+func linkT3Home(cfg *proto.GuestConfig, home string) {
+	if home == "" || home == "/" || cfg.T3State == "" {
 		return
 	}
-	// ~/.claude must be this link: the user, tools and docs look there, and
-	// the profile (credentials included) is installed in cd. A directory
-	// already there (the image's, or from a VM that ran before msbx linked it,
-	// on the upper disk) is moved aside, not deleted.
+	td := t3Dir(cfg, home)
+	linkHomeDir(cfg, filepath.Join(home, ".t3"), td)
+	if cfg.T3State != "workspace" {
+		unlinkT3Userdata(td)
+		return
+	}
+	if cfg.Workspace == "" {
+		logf("t3_state workspace: no workspace; T3's data stays in %s", td)
+		return
+	}
+	ud := filepath.Join(cfg.Workspace, ".t3", "userdata")
+	// As the guest user: the workspace is the agent's, a planted symlink
+	// must not turn this into a root write.
+	if err := runAsUser(cfg, []string{"t3-workspace-dirs", "--workspace", cfg.Workspace}, nil, nil); err != nil {
+		logf("t3_state workspace: %s: %v; T3's data stays in %s", ud, err, td)
+		return
+	}
+	if err := mkdirOwned(td, int(cfg.UID), int(cfg.GID)); err != nil {
+		logf("t3_state workspace: %v", err)
+		return
+	}
+	linkHomeDir(cfg, filepath.Join(td, "userdata"), ud)
+}
+
+// unlinkT3Userdata: back to cache after workspace. ~/.t3/userdata linked to
+// the project folder is removed (the link only: the threads stay there), and
+// the cache disk's own userdata, moved aside when workspace was turned on,
+// comes back if nothing replaced it.
+func unlinkT3Userdata(td string) {
+	ud := filepath.Join(td, "userdata")
+	fi, err := os.Lstat(ud)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return
+	}
+	target, _ := os.Readlink(ud)
+	if err := os.Remove(ud); err != nil {
+		logf("t3_state cache: %s: %v", ud, err)
+		return
+	}
+	aside := ud + ".msbx-moved"
+	if fi, err := os.Lstat(aside); err == nil && fi.IsDir() {
+		_ = os.Rename(aside, ud)
+	}
+	logf("t3_state cache: %s no longer links to %s (its threads stay there)", ud, target)
+}
+
+// t3WorkspaceDirs (child, as the guest user): <workspace>/.t3/userdata,
+// 0700. Refuses a symlink or a non-directory on the way.
+func t3WorkspaceDirs(args []string) error {
+	ws := childFlags(args)["workspace"]
+	if !filepath.IsAbs(ws) {
+		return errors.New("bad arguments")
+	}
+	for _, d := range []string{filepath.Join(ws, ".t3"), filepath.Join(ws, ".t3", "userdata")} {
+		fi, err := os.Lstat(d)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			if err := os.Mkdir(d, 0o700); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		case !fi.IsDir():
+			return fmt.Errorf("%s is not a directory (a symlink?)", d)
+		}
+	}
+	return nil
+}
+
+// linkHomeDir makes link (in the guest home) a symlink to dir, where the
+// state is kept. The user, tools and docs look at link, and the profile
+// (credentials included) is installed in dir. A directory already there (the
+// image's, or from a VM that ran before msbx linked it, on the upper disk) is
+// moved aside, not deleted.
+func linkHomeDir(cfg *proto.GuestConfig, link, dir string) {
+	if dir == link {
+		return
+	}
+	name := link
 	if fi, err := os.Lstat(link); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
-			if t, _ := os.Readlink(link); t == cd {
+			if t, _ := os.Readlink(link); t == dir {
 				return
 			}
 			_ = os.Remove(link)
@@ -482,14 +576,14 @@ func linkClaudeHome(cfg *proto.GuestConfig, home string) {
 				aside = fmt.Sprintf("%s.%d", aside, time.Now().Unix())
 			}
 			if err := os.Rename(link, aside); err != nil {
-				logf("~/.claude: cannot move the existing one aside: %v", err)
+				logf("%s: cannot move the existing one aside: %v", name, err)
 				return
 			}
-			logf("~/.claude existed: moved to %s; ~/.claude now links to %s", aside, cd)
+			logf("%s existed: moved to %s; %s now links to %s", name, aside, name, dir)
 		}
 	}
-	_ = mkdirOwned(home, int(cfg.UID), int(cfg.GID))
-	if err := os.Symlink(cd, link); err == nil {
+	_ = mkdirOwned(filepath.Dir(link), int(cfg.UID), int(cfg.GID))
+	if err := os.Symlink(dir, link); err == nil {
 		_ = os.Lchown(link, int(cfg.UID), int(cfg.GID))
 	}
 }

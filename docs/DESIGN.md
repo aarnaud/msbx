@@ -944,7 +944,9 @@ guest npm/pip/uv/go/cargo/apt ──► 10.233.0.1:8080 (netd "front", per VM)
   itable init by hole punching). The init finds them by virtio serial
   (`msbx-cache`, `msbx-docker`) and mounts them `errors=remount-ro`.
 - **The cache disk has a fixed layout:** `cargo-target`, `cargo-registry`,
-  `npm`, `pip`, `go`, owned by the guest user. The init sets `CARGO_TARGET_DIR`,
+  `npm`, `pip`, `go`, owned by the guest user, plus `claude` and `t3` (0700: Claude Code's
+  sessions and T3 Code's data; not a cache, so `cache-disk clean` empties them only when
+  named). The init sets `CARGO_TARGET_DIR`,
   `npm_config_cache`, `PIP_CACHE_DIR`, `UV_CACHE_DIR` (pip/uv), `GOCACHE`
   (go/build), `GOMODCACHE` (go/mod), and `CARGO_HOME` (cargo-registry) unless
   the image sets its own. rustup images keep their toolchains in their own
@@ -1243,6 +1245,7 @@ home:
   env_passthrough: [CLAUDE_CODE_OAUTH_TOKEN, GH_TOKEN]
   claude_hooks: false                # default: drop "hooks" from the copied settings.json
   claude_state: true                 # default: Claude Code state on the cache disk
+  t3_state: cache                    # default; workspace: T3 threads in <workspace>/.t3/userdata
 ```
 
 A `home:` section in a workspace `.msbx.yaml` is an error. A repository must not choose
@@ -1360,6 +1363,25 @@ in the VM and its auto-memory (`memory/`) applies there:
   inside the sandbox, and a compromised agent could have shaped them, a prompt-injection
   path out of the VM.
 
+T3 Code (`home.t3_state`), for a VM used as a T3 SSH environment. Each VM runs its own T3
+server with its own data; nothing is shared between VMs or with the host's T3:
+- `cache` (default): T3's SSH launcher hardcodes `$HOME/.t3`, so the init makes `~/.t3` a link
+  to `/var/cache/msbx/t3` (0700), like `~/.claude`. A directory already there is moved aside
+  (`~/.t3.msbx-moved`). Threads survive `rm`, not `rm --purge` or `cache-disk reset`;
+- `workspace`: the same, and `~/.t3/userdata` (the threads database, attachments, and T3's
+  server keys and pairing credentials) links to `<workspace>/.t3/userdata`, on the host with
+  the project. Only `userdata`: the runtime T3 downloads (~500 MB), its tools and its
+  worktrees stay on the cache disk, since worktrees nested in the project would confuse its
+  tools. The guest user creates `.t3/userdata` (0700) and refuses a symlink on the way; the
+  host adds `/.t3/` to `.git/info/exclude` (never `.gitignore`), skipping a symlinked file
+  or a worktree's `.git` file. SQLite there is safe: the workspace's virtiofs supports
+  shared writable mmap (its WAL index), and only that VM's T3 server writes the database,
+  since msbx runs one VM per workspace;
+- why it is the user's choice (`home:`, user config or host workspace file): a
+  repository could otherwise ship a `.t3/userdata` with scheduled tasks (prompts that start
+  agents) or pairing credentials for the VM's T3 server;
+- do not open `<workspace>/.t3` with the host's T3 Code: the agent can write it.
+
 `msbx claude memory` brings back this workspace's auto-memory (`memory/*.md`), but only
 after the user has read it. The host's Claude Code loads `MEMORY.md` in every session of the
 project, so an automatic copy would be a prompt injection that persists on the host; memory
@@ -1379,7 +1401,7 @@ files are short notes, unlike transcripts, so they can be read first:
 - Sharing one Claude state across workspaces is deliberately not offered. Whatever one VM's
   agent installed would load in every other VM.
 
-### Tested (`test/home.sh`, 47 checks, throwaway HOME)
+### Tested (`test/home.sh`, 51 checks, throwaway HOME)
 - refusals and sanitizing, and that the guest holds identity-only git;
 - the merged CLAUDE.md, the copied skills and an executable script;
 - the token reaching the session but no guest disk;
@@ -1388,6 +1410,8 @@ files are short notes, unlike transcripts, so they can be read first:
   with sessions kept;
 - `home sync`;
 - export (transcripts only, a planted symlink and other files not exported);
+- T3: `~/.t3` on the cache disk (0700) surviving `rm`; with `t3_state: workspace` the threads
+  written in the project folder on the host, and `/.t3/` in `.git/info/exclude`;
 - `claude memory`: the diff with an escape sequence made visible, nothing written until
   `import`, one file or `--all`, a planted symlink not taken;
 - the clean rules;
