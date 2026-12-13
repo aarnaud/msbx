@@ -246,7 +246,6 @@ Host *%s
   StrictHostKeyChecking yes
   ForwardAgent no
   ForwardX11 no
-  ClearAllForwardings yes
   ServerAliveInterval 15
 `, sshSuffix, self, u.Username, filepath.Join(d, "id_ed25519"), filepath.Join(d, "known_hosts"))
 	if len(passthrough) > 0 {
@@ -374,7 +373,6 @@ Host *%[2]s
   UserKnownHostsFile ~/.ssh/msbx_known_hosts
   ForwardAgent no
   ForwardX11 no
-  ClearAllForwardings yes
   ServerAliveInterval 15
 `, host, sshSuffix, self, config.UserConfigPath(), envPart, u.Username)
 	return nil

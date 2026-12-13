@@ -1421,9 +1421,15 @@ msbx ssh-proxy myproj.msbx    resolves the name, starts the VM if needed, pins i
 - **Hardening:**
   - **keys:** public key only; msbx's own ed25519 key (`~/.config/msbx/ssh/id_ed25519`), plus
     `ssh_keys:` (user config only), each line in a root-owned `authorized_keys` with
-    `restrict,pty`;
-  - **refused:** passwords, root, agent / X11 / TCP / unix-socket forwarding and tunnels
-    (sshd config and client config);
+    `restrict,pty` plus local forwarding to the guest's loopback
+    (`port-forwarding,permitopen="127.0.0.1:*",permitopen="localhost:*"`);
+  - **local forwarding (`-L`) to the guest's own loopback only** (`AllowTcpForwarding local`,
+    `PermitOpen 127.0.0.1:* localhost:*`, `PermitListen none`): the host-to-guest direction
+    `msbx forward` already offers. T3 Code's desktop needs it: its remote server, started over
+    SSH, listens on the guest's `127.0.0.1:3773`. Any other destination (the guest's network,
+    the registry front, the internet) is denied by sshd;
+  - **refused:** passwords, root, agent / X11 / remote (`-R`) / unix-socket forwarding and
+    tunnels;
   - **user environment:** `PermitUserEnvironment no`;
   - **host key:** generated once per workspace, root-only, on the cache disk, so it is stable
     across `msbx rm` and changes after `rm --purge` or `cache-disk reset`. The proxy writes it to msbx's
@@ -1441,12 +1447,13 @@ msbx ssh-proxy myproj.msbx    resolves the name, starts the VM if needed, pins i
   container's environment. The laptop's public key goes into `ssh_keys:`. Its own
   known_hosts pins with `accept-new`; the hop itself is already an authenticated ssh connection.
 
-### Tested (`test/ssh.sh`, 19 checks, throwaway HOME)
+### Tested (`test/ssh.sh`, 20 checks, throwaway HOME)
 - two VMs at once through one config, both reachable (a first connection to a running VM takes about 80 ms);
 - the user and the environment, env passthrough, and a pinned host key;
 - sftp;
 - no new host TCP listener, and sshd on guest loopback only;
-- agent forwarding, `-R`, `-L`, root and passwords refused;
+- agent forwarding, `-R`, root and passwords refused; `-L` reaching the guest's loopback but
+  refused to another address;
 - a stopped VM started by `ssh`;
 - disambiguated names for duplicate folder names;
 - a clear error for an image without sshd;

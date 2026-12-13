@@ -22,11 +22,19 @@ import (
 // path (unix socket -> vsock -> 127.0.0.1:22 in the guest). Nothing listens
 // on the host, nothing on the guest's network interface.
 //
-// Hardening (sshd_config below, authorized_keys with "restrict,pty"):
-// public key only (msbx's dedicated key), no root, no passwords, no agent /
-// X11 / TCP / unix-socket forwarding, no tunnels; the host key is generated
-// once per workspace (on the cache disk when there is one, root-only) and
-// pinned by msbx in its own known_hosts.
+// Hardening (sshd_config below, authorized_keys with "restrict,pty" plus
+// local forwarding to the guest's loopback): public key only (msbx's
+// dedicated key), no root, no passwords, no agent / X11 / remote (-R) /
+// unix-socket forwarding, no tunnels. Local forwarding (-L) reaches the
+// guest's own loopback services only, the direction `msbx forward` already
+// offers: T3 Code's desktop reaches its remote server (127.0.0.1:3773 in the
+// guest) that way. The host key is generated once per workspace (on the
+// cache disk when there is one, root-only) and pinned by msbx in its own
+// known_hosts.
+
+// sshKeyOptions: every key's options in authorized_keys. restrict turns
+// everything off; pty and local forwarding to the guest's loopback come back.
+const sshKeyOptions = `restrict,pty,port-forwarding,permitopen="127.0.0.1:*",permitopen="localhost:*"`
 
 const (
 	sshDirEtc   = "/etc/msbx/ssh"
@@ -112,7 +120,7 @@ func startSSHD(cfg *proto.GuestConfig) {
 	var authz string
 	for _, k := range strings.Split(cfg.SSHAuthorizedKey, "\n") {
 		if k = strings.TrimSpace(k); k != "" && !strings.ContainsAny(k, "\r") {
-			authz += "restrict,pty " + k + "\n"
+			authz += sshKeyOptions + " " + k + "\n"
 		}
 	}
 	if err := os.WriteFile(sshAuthKeys, []byte(authz), 0o644); err != nil {
@@ -206,7 +214,9 @@ AllowUsers %s
 UsePAM no
 X11Forwarding no
 AllowAgentForwarding no
-AllowTcpForwarding no
+AllowTcpForwarding local
+PermitOpen 127.0.0.1:* localhost:*
+PermitListen none
 AllowStreamLocalForwarding no
 GatewayPorts no
 PermitTunnel no

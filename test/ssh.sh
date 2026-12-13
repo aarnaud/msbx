@@ -64,8 +64,16 @@ check "agent forwarding refused ($out)" grep -q 'AGENT=none' <<<"$out"
 ssh-agent -k >/dev/null 2>&1
 out=$(S -o ClearAllForwardings=no -o ExitOnForwardFailure=yes -R 0:127.0.0.1:9 "$a" true; echo "rc=$?")
 check "remote forwarding (-R) refused" grep -q 'rc=255' <<<"$out"
-out=$(S -o ClearAllForwardings=no -o ExitOnForwardFailure=yes -L 127.0.0.1:0:127.0.0.1:22 "$a" true; echo "rc=$?")
-check "local forwarding (-L) refused" bash -c "grep -q 'rc=255' <<<\"\$1\" || grep -qi 'prohibited\|refused\|failed' <<<\"\$1\"" _ "$out"
+# -L reaches the guest's own loopback (T3 Code's server), nothing else.
+lport=$(( 40000 + RANDOM % 20000 ))
+S -N -o ExitOnForwardFailure=yes -L 127.0.0.1:$lport:127.0.0.1:22 "$a" & fwd=$!; sleep 2
+out=$(timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$lport; head -c 7 <&3" 2>&1)
+check "local forwarding (-L) to the guest's loopback ($out)" grep -q '^SSH-2.0' <<<"$out"
+kill $fwd 2>/dev/null; wait $fwd 2>/dev/null
+S -N -o ExitOnForwardFailure=yes -L 127.0.0.1:$((lport+1)):10.233.0.1:8080 "$a" & fwd=$!; sleep 2
+out=$(timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$((lport+1)); printf 'GET / HTTP/1.0\r\n\r\n' >&3; head -c 12 <&3" 2>&1)
+check "local forwarding (-L) to another address refused" bash -c "! grep -q HTTP <<<\"\$1\"" _ "$out"
+kill $fwd 2>/dev/null; wait $fwd 2>/dev/null
 out=$(S -l root "$a" true; echo "rc=$?")
 check "root login refused" grep -q 'rc=255' <<<"$out"
 out=$(ssh -F "$F" -o BatchMode=yes -o PubkeyAuthentication=no -o PasswordAuthentication=yes "$a" true 2>&1; echo "rc=$?")
