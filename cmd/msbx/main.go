@@ -99,6 +99,9 @@ Images and building:
   build-runner              build the msbx-runner image (make runner)
   host-setup [IMAGE] [USER] runtime: host: install the runner filesystem and the sudoers rule (admin, once)
   boot-test                 boot a hello-world VM in a runner container, report timings
+
+JSON output (scripts, status bars): --json on ls, whoami, workspace ls, requests, denied,
+  policy show, ports, forward ls, mount ls, git-guard [ls], disk ls, cache ls, doctor, version
 `)
 	os.Exit(2)
 }
@@ -180,6 +183,10 @@ func main() {
 	case "host-setup":
 		err = hostSetup(ctx, os.Args[2:])
 	case "version", "--version":
+		if len(os.Args) > 2 && (os.Args[2] == "--json" || os.Args[2] == "-json") {
+			err = printJSON(map[string]string{"version": version, "runner_image": dockerrt.DefaultImage, "guest_image": config.DefaultImage})
+			break
+		}
 		fmt.Printf("msbx %s\nrunner image: %s\nguest image:  %s\n", version, dockerrt.DefaultImage, config.DefaultImage)
 	case "build-kernel":
 		err = runScript(ctx, "scripts/build-kernel.sh", os.Args[2:]...)

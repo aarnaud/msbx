@@ -187,6 +187,38 @@ If msbx runs in a dev container and Zed runs on your laptop, run
 `msbx ssh-config --remote <container-ssh-host>`. It prints the laptop's block; add the
 laptop's public key to `ssh_keys:` in `~/.config/msbx/config.yaml`.
 
+Scripts and status bars (Quickshell, waybar, eww): the read-only commands take `--json`
+and print one JSON document on stdout. Errors stay on stderr, with the same exit status
+as the text output:
+
+| Command | JSON |
+|---|---|
+| `msbx ls --json` | every VM: `name`, `workspace_id`, `key`, `vm_id`, `state` (`stopped`, `running`, `paused`...), `space_paused`, `sessions`, `pending_requests`, `upper_used`/`upper_size`, `ssh_host`, `workspace` |
+| `msbx whoami --json` | this workspace: ids, `running`, `runtime`, `policy`, `identity`, `trust_pending` |
+| `msbx workspace ls --json` | the registry: `name`, `workspace_id`, `key`, `created_at`, `path`, `path_gone` |
+| `msbx requests [--all] --json` | access requests, with `target`, `status`, `addrs`, `notes`, `denied_last_hour`; `reason` is untrusted agent text |
+| `msbx denied [--since 10m] --json` | blocked connections and DNS queries |
+| `msbx policy show --json` | `preset`, `live`, `open`, `rules` (`rule`, `host`/`cidr`, `ports`, `source`), `blocked` |
+| `msbx ports --json`, `msbx forward ls --json` | guest listeners and their `forwards`; host forwards and their counters |
+| `msbx mount ls --json`, `msbx git-guard --json` | shares and their `status`; git guard `findings` (`index` is what `restore` takes) |
+| `msbx disk ls --json`, `msbx cache ls --json` | disk sizes, `host_free`/`host_floor`; registry cache per ecosystem |
+| `msbx doctor --json`, `msbx version --json` | `checks` (`status` ok/warn/fail); versions |
+
+Sizes are in bytes and times are RFC 3339. Lists print as `[]` when empty, and an unknown
+value prints as `null` (for example `sessions` of a stopped VM). New fields may be added later,
+so ignore the ones you don't know. One `msbx ls --json` per poll is enough for a bar: it
+has every VM's state and its pending requests. `--target NAME` lets the other commands act on
+a VM without changing directory. A minimal Quickshell poller:
+
+```qml
+Process {
+    id: msbx
+    command: ["msbx", "ls", "--json"]
+    stdout: StdioCollector { onStreamFinished: vms = JSON.parse(text) }
+}
+Timer { interval: 5000; running: true; repeat: true; onTriggered: msbx.running = true }
+```
+
 `msbx doctor` checks the host. `runtime: host` (in `~/.config/msbx/config.yaml`)
 needs a one-time `msbx host-setup` by an administrator.
 

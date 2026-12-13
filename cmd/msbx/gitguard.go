@@ -233,8 +233,13 @@ func (h *hostd) guardCheck() time.Duration {
 func cmdGitGuard(ctx context.Context, args []string) error {
 	cf, fs := parseWS("git-guard", args)
 	all := fs.Bool("all", false, "restore: every finding that can be restored")
+	asJSON := jsonFlag(fs)
 	_ = fs.Parse(args)
 	pos := fs.Args()
+	if len(pos) > 0 && pos[0] == "ls" { // flags after ls: git-guard ls --json
+		_ = fs.Parse(pos[1:])
+		pos = append([]string{"ls"}, fs.Args()...)
+	}
 	e, err := newVMEnv(ctx, cf)
 	if err != nil {
 		return err
@@ -245,6 +250,25 @@ func cmdGitGuard(ctx context.Context, args []string) error {
 		s, err := gitguard.Load(path)
 		if err != nil {
 			return err
+		}
+		if *asJSON {
+			// index: the number msbx git-guard restore takes.
+			type finding struct {
+				Index int `json:"index"`
+				gitguard.Finding
+			}
+			out := struct {
+				Mode     string    `json:"mode"` // quarantine, warn, off
+				Roots    []string  `json:"roots"`
+				Findings []finding `json:"findings"`
+			}{Mode: e.cfg.GitGuard, Roots: []string{}, Findings: []finding{}}
+			if s != nil {
+				out.Roots = nonNil(s.Roots)
+				for i, f := range s.Findings {
+					out.Findings = append(out.Findings, finding{i + 1, f})
+				}
+			}
+			return printJSON(out)
 		}
 		if s == nil || len(s.Findings) == 0 {
 			fmt.Printf("git guard (%s): nothing found\n", e.cfg.GitGuard)

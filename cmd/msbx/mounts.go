@@ -232,6 +232,7 @@ func mountLs(args []string) error {
 	var cf commonFlags
 	fs := newFlagSet("mount ls")
 	cf.register(fs)
+	asJSON := jsonFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -248,39 +249,59 @@ func mountLs(args []string) error {
 			running[s.Path] = s
 		}
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "PATH\tMODE\tSTATE\tSOURCE")
+	// Status: configured (VM stopped), shared, refused, not-shared (VM up,
+	// not in it), unconfigured (shared, gone at the next start), temporary
+	// (msbx mount without --save).
+	type row struct {
+		Path   string `json:"path"`
+		Mode   string `json:"mode"` // ro, rw
+		Status string `json:"status"`
+		Detail string `json:"detail"`
+		Source string `json:"source"`
+		Shared bool   `json:"shared"`
+	}
+	mode := func(ro bool) string {
+		if ro {
+			return "ro"
+		}
+		return "rw"
+	}
+	rows := []row{}
 	env := e.shareEnv()
 	seen := map[string]bool{}
 	for _, m := range e.cfg.Mounts {
-		mode := "ro"
-		if !m.ReadOnly {
-			mode = "rw"
-		}
-		state := "configured"
-		r, err := xmount.Check(m.Path, env)
+		r := row{Path: m.Path, Mode: mode(m.ReadOnly), Status: "configured", Detail: "configured", Source: m.Source}
+		p, err := xmount.Check(m.Path, env)
 		switch {
 		case err != nil:
-			state = "refused: " + err.Error()
-		case running[r].Path != "":
-			state, seen[r] = "shared", true
+			r.Status, r.Detail = "refused", "refused: "+err.Error()
+		case running[p].Path != "":
+			r.Status, r.Detail, r.Shared, seen[p] = "shared", "shared", true, true
 		case vmUp:
-			state = "configured; not in the running VM (msbx mount PATH, or a restart)"
+			r.Status, r.Detail = "not-shared", "configured; not in the running VM (msbx mount PATH, or a restart)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", m.Path, mode, state, m.Source)
+		rows = append(rows, r)
 	}
 	for p, s := range running {
 		if !seen[p] {
-			mode := "ro"
-			if !s.ReadOnly {
-				mode = "rw"
-			}
-			state := "shared; no longer configured (gone at the next start)"
+			r := row{Path: p, Mode: mode(s.ReadOnly), Status: "unconfigured", Detail: "shared; no longer configured (gone at the next start)", Source: s.Source, Shared: true}
 			if s.Source == "msbx mount" {
-				state = "shared until the VM stops (msbx mount PATH --save keeps it)"
+				r.Status, r.Detail = "temporary", "shared until the VM stops (msbx mount PATH --save keeps it)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", p, mode, state, s.Source)
+			rows = append(rows, r)
 		}
+	}
+	if *asJSON {
+		return printJSON(struct {
+			Running      bool  `json:"running"`
+			TrustPending bool  `json:"trust_pending"` // .msbx.yaml has unapproved changes
+			Mounts       []row `json:"mounts"`
+		}{vmUp, len(e.cfg.Pending) > 0, rows})
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "PATH\tMODE\tSTATE\tSOURCE")
+	for _, r := range rows {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Path, r.Mode, r.Detail, r.Source)
 	}
 	if len(e.cfg.Pending) > 0 {
 		fmt.Fprintln(tw, "\t\t(.msbx.yaml has unapproved changes: msbx trust)\t")

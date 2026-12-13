@@ -15,10 +15,12 @@ import (
 
 	"golang.org/x/term"
 
+	"msbx/internal/access"
 	"msbx/internal/client"
 	"msbx/internal/config"
 	"msbx/internal/dockerrt"
 	"msbx/internal/imgstore"
+	"msbx/internal/proto"
 	"msbx/internal/session"
 	"msbx/internal/wsreg"
 )
@@ -245,7 +247,36 @@ func cmdRm(ctx context.Context, args []string) error {
 	return nil
 }
 
+// vmRow is one line of msbx ls (and its --json element).
+type vmRow struct {
+	Name             string `json:"name"`
+	WorkspaceID      string `json:"workspace_id"`
+	WorkspaceIDShort string `json:"workspace_id_short"`
+	Key              string `json:"key"` // directory key: --target accepts it
+	VMID             string `json:"vm_id"`
+	// State: stopped, or the hypervisor's (running, paused, ...) lowercased;
+	// "running" when the VM is up but its control socket did not answer.
+	State string `json:"state"`
+	// SpacePaused: paused by the host free-space guard (host_free < floor).
+	SpacePaused bool  `json:"space_paused"`
+	HostFree    int64 `json:"host_free,omitempty"`
+	HostFloor   int64 `json:"host_floor,omitempty"`
+	// Sessions, PendingRequests: null when unknown (VM stopped or not answering).
+	Sessions        *int   `json:"sessions"`
+	PendingRequests *int   `json:"pending_requests"`
+	UpperUsed       int64  `json:"upper_used"`
+	UpperSize       int64  `json:"upper_size"`
+	SSHHost         string `json:"ssh_host"`
+	Workspace       string `json:"workspace"`
+	WorkspaceGone   bool   `json:"workspace_gone"`
+	Legacy          bool   `json:"legacy,omitempty"` // unregistered v3 VM
+	hvState         string // the hypervisor's spelling (text output)
+}
+
 func cmdLs(ctx context.Context, args []string) error {
+	fs := newFlagSet("ls")
+	asJSON := jsonFlag(fs)
+	_ = fs.Parse(args)
 	rt, err := dockerrt.New()
 	if err != nil {
 		return err
@@ -263,18 +294,20 @@ func cmdLs(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	reg, _ := wsreg.Load(dd)
-	fmt.Fprintln(tw, "NAME\tWORKSPACE_ID\tVM_ID\tSTATE\tSESSIONS\tUPPER (used/size)\tSSH\tWORKSPACE")
+	rows := []vmRow{}
 	for _, v := range vms {
 		id := v.Labels["msbx.id"]
-		state, sessions := "stopped", "-"
+		r := vmRow{Key: id, State: "stopped", Workspace: v.Labels["msbx.workspace"], SSHHost: sshName(id)}
 		if v.Running {
-			state = "running"
-			if r, err := control(filepath.Join(base, id), "status", time.Second); err == nil {
-				state = r.State
-				if r.Space != nil && r.Space.Paused {
-					state = fmt.Sprintf("Paused (host disk: %s free < floor %s)", human(int64(r.Space.Free)), human(int64(r.Space.Floor)))
+			r.State = "running"
+			if st, err := control(filepath.Join(base, id), "status", time.Second); err == nil {
+				r.hvState = st.State
+				if st.State != "" {
+					r.State = strings.ToLower(st.State)
+				}
+				if st.Space != nil && st.Space.Paused {
+					r.SpacePaused, r.HostFree, r.HostFloor = true, int64(st.Space.Free), int64(st.Space.Floor)
 				}
 				if resp, err := client.New(filepath.Join(base, id, "session.sock")).Call(session.Request{Op: session.OpList}); err == nil {
 					n := 0
@@ -283,28 +316,71 @@ func cmdLs(ctx context.Context, args []string) error {
 							n++
 						}
 					}
-					sessions = fmt.Sprint(n)
+					r.Sessions = &n
+				}
+				var reqs []access.Request
+				if *asJSON && controlReqT(filepath.Join(base, id), proto.ControlRequest{Op: "requests"}, &reqs, time.Second) == nil {
+					n := 0
+					for _, q := range reqs {
+						if q.Status == access.Pending {
+							n++
+						}
+					}
+					r.PendingRequests = &n
 				}
 			}
 		}
-		wsl := v.Labels["msbx.workspace"]
-		if _, err := os.Stat(wsl); err != nil {
-			wsl += " (gone: msbx rm --target " + id + ")"
+		if _, err := os.Stat(r.Workspace); err != nil {
+			r.WorkspaceGone = true
 		}
-		name, wsid := v.Labels["msbx.name"], wsreg.Short(v.Labels["msbx.workspace_id"])
+		r.Name, r.WorkspaceID = v.Labels["msbx.name"], v.Labels["msbx.workspace_id"]
 		if reg != nil {
 			if x := reg.ByKey(id); x != nil {
-				name, wsid = x.Name, x.Short() // renamed since the start
+				r.Name, r.WorkspaceID = x.Name, x.ID // renamed since the start
 			}
 		}
-		if name == "" {
-			name, wsid = "-", id+" (v3)"
+		r.WorkspaceIDShort = wsreg.Short(r.WorkspaceID)
+		if r.Name == "" {
+			r.Legacy = true
 		}
-		vmid := v.Labels["msbx.vm_id"]
+		r.VMID = v.Labels["msbx.vm_id"]
+		if fi, err := os.Stat(filepath.Join(dd, "vms", id, "upper.ext4")); err == nil {
+			r.UpperSize = fi.Size()
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				r.UpperUsed = st.Blocks * 512
+			}
+		}
+		rows = append(rows, r)
+	}
+	if *asJSON {
+		return printJSON(rows)
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tWORKSPACE_ID\tVM_ID\tSTATE\tSESSIONS\tUPPER (used/size)\tSSH\tWORKSPACE")
+	for _, r := range rows {
+		state, sessions := r.State, "-"
+		if r.hvState != "" {
+			state = r.hvState
+		}
+		if r.SpacePaused {
+			state = fmt.Sprintf("Paused (host disk: %s free < floor %s)", human(r.HostFree), human(r.HostFloor))
+		}
+		if r.Sessions != nil {
+			sessions = fmt.Sprint(*r.Sessions)
+		}
+		wsl := r.Workspace
+		if r.WorkspaceGone {
+			wsl += " (gone: msbx rm --target " + r.Key + ")"
+		}
+		name, wsid := r.Name, r.WorkspaceIDShort
+		if r.Legacy {
+			name, wsid = "-", r.Key+" (v3)"
+		}
+		vmid := r.VMID
 		if vmid == "" {
 			vmid = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, wsid, vmid, state, sessions, diskUsage(filepath.Join(dd, "vms", id, "upper.ext4")), sshName(id), wsl)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, wsid, vmid, state, sessions, diskUsage(filepath.Join(dd, "vms", r.Key, "upper.ext4")), r.SSHHost, wsl)
 	}
 	return tw.Flush()
 }

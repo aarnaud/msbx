@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"msbx/internal/dockerrt"
 	"msbx/internal/lockfile"
@@ -164,9 +165,29 @@ func cmdWorkspace(ctx context.Context, args []string) error {
 	}
 	switch args[0] {
 	case "ls":
+		fs := newFlagSet("workspace ls")
+		asJSON := jsonFlag(fs)
+		_ = fs.Parse(args[1:])
 		reg, err := wsreg.Load(dd)
 		if err != nil {
 			return err
+		}
+		if *asJSON {
+			type row struct {
+				Name             string    `json:"name"`
+				WorkspaceID      string    `json:"workspace_id"`
+				WorkspaceIDShort string    `json:"workspace_id_short"`
+				Key              string    `json:"key"`
+				CreatedAt        time.Time `json:"created_at"`
+				Path             string    `json:"path"`
+				PathGone         bool      `json:"path_gone"`
+			}
+			rows := []row{}
+			for _, e := range reg.Entries() {
+				_, err := os.Stat(e.Path)
+				rows = append(rows, row{e.Name, e.ID, e.Short(), e.Key, e.CreatedAt, e.Path, err != nil})
+			}
+			return printJSON(rows)
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "NAME\tWORKSPACE_ID\tCREATED\tPATH")
@@ -389,6 +410,7 @@ func resolveWS(cf *commonFlags) (string, error) {
 // cmdWhoami: who this workspace is, for cloud and audit purposes.
 func cmdWhoami(ctx context.Context, args []string) error {
 	cf, fs := parseWS("whoami", args)
+	asJSON := jsonFlag(fs)
 	_ = fs.Parse(args)
 	e, err := newVMEnv(ctx, cf)
 	if err != nil {
@@ -398,6 +420,37 @@ func cmdWhoami(ctx context.Context, args []string) error {
 	vmID := "-"
 	if e.running(ctx) {
 		vmID = lastVMID(e.vmDir)
+	}
+	if *asJSON {
+		var vm *string
+		if vmID != "-" {
+			vm = &vmID
+		}
+		ids := identitySummary(e)
+		if len(ids) == 1 && ids[0] == "none enabled" {
+			ids = []string{}
+		}
+		var host *string
+		if s, err := identityStore(); err == nil {
+			if h, err := s.Load(); err == nil {
+				host = &h.HostID
+			}
+		}
+		return printJSON(struct {
+			Name             string   `json:"name"`
+			WorkspaceID      string   `json:"workspace_id"`
+			WorkspaceIDShort string   `json:"workspace_id_short"`
+			Key              string   `json:"key"`
+			Path             string   `json:"path"`
+			HostID           *string  `json:"host_id"` // null: no msbx identity init
+			VMID             *string  `json:"vm_id"`   // null: the VM is not running
+			Running          bool     `json:"running"`
+			Runtime          string   `json:"runtime"`
+			Policy           string   `json:"policy"`
+			Identity         []string `json:"identity"`
+			TrustPending     bool     `json:"trust_pending"`
+		}{e.ent.Name, e.ent.ID, e.ent.Short(), e.ent.Key, e.ws, host, vm, vm != nil,
+			e.cfg.Runtime, e.cfg.Preset, ids, len(e.cfg.Pending) > 0})
 	}
 	fmt.Printf("name          %s\n", e.ent.Name)
 	fmt.Printf("workspace_id  %s\n", e.ent.ID)

@@ -70,6 +70,7 @@ type netEvent struct {
 func cmdRequests(ctx context.Context, args []string) error {
 	cf, fs := parseWS("requests", args)
 	all := fs.Bool("all", false, "include decided and expired requests")
+	asJSON := jsonFlag(fs)
 	_ = fs.Parse(args)
 	e, err := newVMEnv(ctx, cf)
 	if err != nil {
@@ -79,6 +80,17 @@ func cmdRequests(ctx context.Context, args []string) error {
 	var reqs []access.Request
 	if err := controlReq(e.runDir, proto.ControlRequest{Op: "requests", All: *all}, &reqs); err != nil {
 		return err
+	}
+	if *asJSON {
+		var denied []netEvent
+		if len(reqs) > 0 {
+			_ = controlReq(e.runDir, proto.ControlRequest{Op: "denied", Since: "1h"}, &denied)
+		}
+		out := []requestJSON{}
+		for _, r := range reqs {
+			out = append(out, describeRequest(e.runDir, r, denied))
+		}
+		return printJSON(out)
 	}
 	if len(reqs) == 0 {
 		fmt.Println("no pending requests")
@@ -91,6 +103,45 @@ func cmdRequests(ctx context.Context, args []string) error {
 		printRequest(e.runDir, r, denied)
 	}
 	return nil
+}
+
+// requestJSON: an access request with what is needed to decide on it.
+// reason is UNTRUSTED text written by the agent: show it as such, and
+// decide on the host name.
+type requestJSON struct {
+	access.Request
+	Target         string     `json:"target"`     // host:port
+	Decided        *time.Time `json:"decided"`    // null until decided (the embedded one is a zero time)
+	ExpiresAt      *time.Time `json:"expires_at"` // null: no expiry
+	Addrs          []string   `json:"addrs"`      // what the host resolves to now
+	Notes          []string   `json:"notes"`      // resolution warnings (private addresses...)
+	ResolveError   string     `json:"resolve_error,omitempty"`
+	DeniedLastHour int        `json:"denied_last_hour"`
+}
+
+func describeRequest(runDir string, r access.Request, denied []netEvent) requestJSON {
+	j := requestJSON{Request: r, Target: r.Target(), Addrs: []string{}, Notes: []string{}}
+	if !r.Decided.IsZero() {
+		j.Decided = &r.Decided
+	}
+	if !r.ExpiresAt.IsZero() {
+		j.ExpiresAt = &r.ExpiresAt
+	}
+	var res struct {
+		Addrs []string `json:"addrs"`
+		Notes []string `json:"notes"`
+	}
+	if err := controlReq(runDir, proto.ControlRequest{Op: "resolve", Name: r.Host}, &res); err == nil {
+		j.Addrs, j.Notes = nonNil(res.Addrs), nonNil(res.Notes)
+	} else {
+		j.ResolveError = err.Error()
+	}
+	for _, ev := range denied {
+		if strings.EqualFold(ev.Name, r.Host) {
+			j.DeniedLastHour++
+		}
+	}
+	return j
 }
 
 func printRequest(runDir string, r access.Request, denied []netEvent) {
@@ -284,6 +335,7 @@ func cmdPolicy(ctx context.Context, args []string) error {
 	switch sub {
 	case "show":
 		cf, fs := parseWS("policy show", args)
+		asJSON := jsonFlag(fs)
 		_ = fs.Parse(args)
 		e, err := newVMEnv(ctx, cf)
 		if err != nil {
@@ -296,6 +348,26 @@ func cmdPolicy(ctx context.Context, args []string) error {
 			if sp, err = effectiveSpec(e.cfg, e.vmDir); err != nil {
 				return err
 			}
+		}
+		if *asJSON {
+			type rule struct {
+				Text string `json:"rule"` // as msbx policy allow takes it
+				policy.Rule
+			}
+			rules := []rule{}
+			for _, r := range sp.Rules {
+				rules = append(rules, rule{r.String(), r})
+			}
+			return printJSON(struct {
+				Preset       string   `json:"preset"`
+				PresetSource string   `json:"preset_source"`
+				Live         bool     `json:"live"` // false: the VM is stopped, the policy it would start with
+				Open         bool     `json:"open"` // any public TCP destination
+				Rules        []rule   `json:"rules"`
+				Blocked      []string `json:"blocked"`
+			}{e.cfg.Preset, e.cfg.Sources["policy.preset"], live, sp.Open, rules, nonNil(sp.Blocked)})
+		}
+		if !live {
 			fmt.Println("(VM not running: policy it would start with)")
 		}
 		fmt.Printf("preset: %s (%s)\n", e.cfg.Preset, e.cfg.Sources["policy.preset"])
@@ -409,6 +481,7 @@ func cmdPolicy(ctx context.Context, args []string) error {
 func cmdDenied(ctx context.Context, args []string) error {
 	cf, fs := parseWS("denied", args)
 	since := fs.String("since", "10m", "how far back")
+	asJSON := jsonFlag(fs)
 	_ = fs.Parse(args)
 	e, err := newVMEnv(ctx, cf)
 	if err != nil {
@@ -418,6 +491,9 @@ func cmdDenied(ctx context.Context, args []string) error {
 	var evs []netEvent
 	if err := controlReq(e.runDir, proto.ControlRequest{Op: "denied", Since: *since}, &evs); err != nil {
 		return err
+	}
+	if *asJSON {
+		return printJSON(nonNil(evs))
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "TIME\tKIND\tDESTINATION\tREASON")

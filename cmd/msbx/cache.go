@@ -39,7 +39,10 @@ func cmdCache(ctx context.Context, args []string) error {
 	defer rt.Close()
 	switch sub {
 	case "ls":
-		return cacheLs(ctx, rt)
+		fs := newFlagSet("cache ls")
+		asJSON := jsonFlag(fs)
+		_ = fs.Parse(args)
+		return cacheLs(ctx, rt, *asJSON)
 	case "purge":
 		return cachePurge(ctx, rt, args)
 	case "reset":
@@ -71,7 +74,7 @@ func regctl(ctx context.Context, rt *dockerrt.Runtime, args ...string) ([]byte, 
 	return out, nil
 }
 
-func cacheLs(ctx context.Context, rt *dockerrt.Runtime) error {
+func cacheLs(ctx context.Context, rt *dockerrt.Runtime, asJSON bool) error {
 	out, err := regctl(ctx, rt, "stats")
 	if err != nil {
 		return err
@@ -83,6 +86,9 @@ func cacheLs(ctx context.Context, rt *dockerrt.Runtime) error {
 	}
 	if err := json.Unmarshal(out, &stats); err != nil {
 		return err
+	}
+	if asJSON {
+		return printJSON(nonNil(stats))
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ECOSYSTEM\tARTIFACTS\tSIZE")

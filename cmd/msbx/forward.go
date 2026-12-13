@@ -138,6 +138,7 @@ func confirmExposure(bind string, yes bool) error {
 
 func forwardLs(ctx context.Context, args []string) error {
 	cf, fs := parseWS("forward ls", args)
+	asJSON := jsonFlag(fs)
 	_ = fs.Parse(args)
 	e, err := newVMEnv(ctx, cf)
 	if err != nil {
@@ -149,6 +150,13 @@ func forwardLs(ctx context.Context, args []string) error {
 		return err
 	}
 	resp, err := hostdCall(dir, hostdRequest{Op: "ls"})
+	if *asJSON {
+		var fw []forwardInfo
+		if err == nil {
+			fw = resp.Forwards
+		}
+		return printJSON(nonNil(fw))
+	}
 	if err != nil {
 		fmt.Println("no forwards")
 		return nil
@@ -198,6 +206,7 @@ func forwardRm(ctx context.Context, args []string) error {
 // cmdPorts lists TCP ports listening in the guest and their forwards.
 func cmdPorts(ctx context.Context, args []string) error {
 	cf, fs := parseWS("ports", args)
+	asJSON := jsonFlag(fs)
 	_ = fs.Parse(args)
 	e, err := newVMEnv(ctx, cf)
 	if err != nil {
@@ -209,6 +218,17 @@ func cmdPorts(ctx context.Context, args []string) error {
 		return fmt.Errorf("the workspace VM is not running (%v)", err)
 	}
 	fwds := e.forwardsByGuestPort()
+	if *asJSON {
+		type port struct {
+			session.Port
+			Forwards []string `json:"forwards"` // host listen addresses
+		}
+		out := []port{}
+		for _, p := range resp.Ports {
+			out = append(out, port{p, nonNil(fwds[p.Port])})
+		}
+		return printJSON(out)
+	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "PORT\tADDRESS\tPROCESS\tFORWARDED")
 	for _, p := range resp.Ports {

@@ -25,23 +25,42 @@ import (
 // msbx doctor: what msbx needs from this host, and what deserves a warning.
 // One line per check; exit status 1 if any check fails.
 
-type doctor struct{ fails, warns int }
+type doctor struct {
+	fails, warns int
+	json         bool // collect the checks, print them at done()
+	checks       []doctorCheck
+}
 
-func (d *doctor) ok(name, detail string) { fmt.Printf("ok    %-22s %s\n", name, detail) }
+type doctorCheck struct {
+	Status string `json:"status"` // ok, warn, fail
+	Name   string `json:"name"`
+	Detail string `json:"detail"`
+}
+
+func (d *doctor) report(status, label, name, detail string) {
+	if d.json {
+		d.checks = append(d.checks, doctorCheck{status, name, detail})
+		return
+	}
+	fmt.Printf("%-5s %-22s %s\n", label, name, detail)
+}
+
+func (d *doctor) ok(name, detail string) { d.report("ok", "ok", name, detail) }
 func (d *doctor) warn(name, detail string) {
 	d.warns++
-	fmt.Printf("warn  %-22s %s\n", name, detail)
+	d.report("warn", "warn", name, detail)
 }
 func (d *doctor) fail(name, detail string) {
 	d.fails++
-	fmt.Printf("FAIL  %-22s %s\n", name, detail)
+	d.report("fail", "FAIL", name, detail)
 }
 
 func cmdDoctor(ctx context.Context, args []string) error {
 	fs := newFlagSet("doctor")
 	runnerImage := fs.String("runner-image", dockerrt.DefaultImage, "runner image")
+	asJSON := jsonFlag(fs)
 	_ = fs.Parse(args)
-	d := &doctor{}
+	d := &doctor{json: *asJSON}
 
 	// KVM.
 	if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err != nil {
@@ -239,7 +258,17 @@ func doctorWorkspaces(d *doctor, dd string) {
 }
 
 func (d *doctor) done() error {
-	fmt.Printf("---- %d failed, %d warnings\n", d.fails, d.warns)
+	if d.json {
+		if err := printJSON(struct {
+			Fails  int           `json:"fails"`
+			Warns  int           `json:"warns"`
+			Checks []doctorCheck `json:"checks"`
+		}{d.fails, d.warns, nonNil(d.checks)}); err != nil {
+			return err
+		}
+	} else {
+		fmt.Printf("---- %d failed, %d warnings\n", d.fails, d.warns)
+	}
 	if d.fails > 0 {
 		return errors.New("doctor found problems")
 	}

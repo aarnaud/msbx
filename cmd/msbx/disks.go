@@ -105,8 +105,11 @@ func checkHostSpace(dir string, disks []plannedDisk, floorMiB int64) error {
 
 func cmdDisk(ctx context.Context, args []string) error {
 	if len(args) == 0 || args[0] != "ls" {
-		return errors.New("usage: msbx disk ls")
+		return errors.New("usage: msbx disk ls [--json]")
 	}
+	fs := newFlagSet("disk ls")
+	asJSON := jsonFlag(fs)
+	_ = fs.Parse(args[1:])
 	dd, err := dataDir()
 	if err != nil {
 		return err
@@ -128,6 +131,38 @@ func cmdDisk(ctx context.Context, args []string) error {
 	add("docker", "", "vms/*/docker.ext4")
 	add("cache", "", "cache/*/cache.ext4")
 	add("image", "(shared)", "rootfs/*.ext4")
+	floor := int64(10 << 30)
+	if cfg, _ := config.Load(config.DetectHost(), "", nil); cfg != nil {
+		floor = cfg.FloorMiB << 20
+	}
+	if *asJSON {
+		type disk struct {
+			Kind      string `json:"kind"` // upper, docker, cache, image
+			VM        string `json:"vm"`   // directory key, or "(shared)"
+			Apparent  int64  `json:"apparent"`
+			Allocated int64  `json:"allocated"`
+			Path      string `json:"path"`
+		}
+		out := struct {
+			Disks     []disk `json:"disks"`
+			Apparent  int64  `json:"apparent"`
+			Allocated int64  `json:"allocated"`
+			DataDir   string `json:"data_dir"`
+			HostFree  *int64 `json:"host_free"` // null: statfs failed
+			HostFloor int64  `json:"host_floor"`
+		}{Disks: []disk{}, DataDir: dd, HostFloor: floor}
+		for _, r := range rows {
+			if app, alloc, ok := fileUsage(r.path); ok {
+				out.Disks = append(out.Disks, disk{r.kind, r.owner, app, alloc, r.path})
+				out.Apparent += app
+				out.Allocated += alloc
+			}
+		}
+		if free, err := hostFree(dd); err == nil {
+			out.HostFree = &free
+		}
+		return printJSON(out)
+	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "DISK\tVM\tAPPARENT\tALLOCATED\tPATH")
 	var tApp, tAlloc int64
@@ -145,11 +180,6 @@ func cmdDisk(ctx context.Context, args []string) error {
 		return err
 	}
 	if free, err := hostFree(dd); err == nil {
-		cfg, _ := config.Load(config.DetectHost(), "", nil)
-		floor := int64(10 << 30)
-		if cfg != nil {
-			floor = cfg.FloorMiB << 20
-		}
 		fmt.Printf("host: %s free on the filesystem holding %s (floor %s)\n", human(free), dd, human(floor))
 	}
 	return nil
