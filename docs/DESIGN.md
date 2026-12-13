@@ -1557,8 +1557,10 @@ Modelled on the agents-sandbox dev container (`agent/Dockerfile` there), adapted
   - **The sandbox instructions** are written by msbx: `/etc/msbx/AGENTS.md`, linked as Claude
     Code's managed `/etc/claude-code/CLAUDE.md`, which loads in every session even next to a
     project's own CLAUDE.md, and as `~/AGENTS.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`.
-  - **No auto-update:** `DISABLE_AUTOUPDATER=1`, because updates are the image's job. Also
-    `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, since telemetry is blocked anyway.
+  - **No auto-update:** `DISABLE_AUTOUPDATER=1`, because updates are the image's job.
+    `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is not set: it also turns off Remote Control
+    (driving the VM's Claude Code from claude.ai or the mobile app). Telemetry hosts stay
+    blocked by the network policy, so those requests just fail.
   - **Left out:** tcpdump, nmap, traceroute and mtr (they need raw sockets), and the AWS CLI,
     argocd, sops and the other heavy CLIs. Add them in your own image, `FROM msbx-base`.
 - **Size:** about 2.2 GB. The read-only root disk is built once per image ID.

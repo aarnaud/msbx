@@ -89,8 +89,9 @@ RUN if [ -n "${NPM_REGISTRY}" ]; then npm config set registry "${NPM_REGISTRY}" 
       typescript pyright typescript-language-server yarn \
  && (npm config delete registry --global || true) \
  && npm cache clean --force
-ENV DISABLE_AUTOUPDATER=1 \
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+# Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: it also turns off Remote
+# Control (driving the VM's Claude Code from claude.ai or the mobile app).
+ENV DISABLE_AUTOUPDATER=1
 # Login shells (ssh, bash -l) reset PATH from /etc/profile: put the
 # toolchains where it looks too.
 RUN ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/ \

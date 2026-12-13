@@ -23,8 +23,8 @@ out=$(G 'node --version; go version; uv --version; claude --version')
 check "node, go, uv, claude run ($(tr '\n' ' ' <<<"$out" | cut -c1-110))" bash -c "grep -q '^v26' <<<\"\$1\" && grep -q 'go1.27' <<<\"\$1\" && grep -q '^uv ' <<<\"\$1\" && grep -qi 'claude' <<<\"\$1\"" _ "$out"
 out=$(G 'whoami; id -u; sudo -n true && echo SUDO-OK')
 check "guest user is $(id -un) ($(id -u)) with passwordless sudo" bash -c "grep -qx '$(id -un)' <<<\"\$1\" && grep -qx '$(id -u)' <<<\"\$1\" && grep -q SUDO-OK <<<\"\$1\"" _ "$out"
-out=$(G 'readlink /etc/claude-code/CLAUDE.md; echo AU=$DISABLE_AUTOUPDATER NE=$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC')
-check "Claude: managed instructions + no auto-update ($(tr '\n' ' ' <<<"$out"))" bash -c "grep -qx /etc/msbx/AGENTS.md <<<\"\$1\" && grep -q 'AU=1 NE=1' <<<\"\$1\"" _ "$out"
+out=$(G 'readlink /etc/claude-code/CLAUDE.md; echo AU=$DISABLE_AUTOUPDATER NE=${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-unset}')
+check "Claude: managed instructions, no auto-update, Remote Control possible ($(tr '\n' ' ' <<<"$out"))" bash -c "grep -qx /etc/msbx/AGENTS.md <<<\"\$1\" && grep -q 'AU=1 NE=unset' <<<\"\$1\"" _ "$out"
 out=$(G 'ls /etc/ssh/ssh_host_* 2>&1 | head -1')
 check "no host keys baked into the image" grep -q 'No such file' <<<"$out"
 out=$("$M" ssh --image "$image" -- 'echo via-ssh' 2>&1)
