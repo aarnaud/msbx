@@ -137,7 +137,9 @@ Build caches (cargo target, npm, pip, go) go to a per-workspace cache disk at
 `/var/cache/msbx` that survives `msbx rm` (`msbx cache-disk reset|clean|resize`,
 `msbx disk ls`); `docker: true` adds a disk for `/var/lib/docker`. Disks are
 sparse and trimmed; the VM pauses if the host's free space drops below
-`disks.host_free_floor` (default 10G). `msbx help` lists every command.
+`disks.host_free_floor` (default 10G). `msbx prune` deletes the root disks of
+images no workspace uses any more (old `msbx-base` builds) and VM disks no
+registered workspace owns. `msbx help` lists every command.
 
 Your own settings: in `~/.config/msbx/config.yaml` (never in a repository's
 `.msbx.yaml`), list what a VM gets of your home. The list is copied one way at every

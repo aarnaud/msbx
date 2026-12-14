@@ -424,7 +424,7 @@ func cmdRunOnce(ctx context.Context, args []string) (int, error) {
 		Network:       dockerrt.EgressNetwork,
 		ExtraNetworks: extraNets,
 		GuestNetwork:  true,
-		Labels:        map[string]string{"msbx.role": "run"},
+		Labels:        map[string]string{"msbx.role": "run", "msbx.image": img.ID}, // msbx prune keeps its root disk
 		Binds:         binds,
 		Args: append([]string{"boot",
 			"--image-disk", rf.Path, "--upper-disk", upper,

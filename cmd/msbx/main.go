@@ -81,6 +81,8 @@ Disks (phase i):
                             diff this project's Claude auto-memory in the VM against the host's; import what you read
   doctor                    check KVM, Docker, the runner image (checksums), disk space, risky settings
   disk ls                   every msbx disk: apparent and allocated size, path; host free space
+  prune [--dry-run] [--yes] delete root disks of images no workspace is pinned to (old msbx-base
+                            builds), VM and cache disks no registered workspace owns, build leftovers
   cache-disk reset [--yes] [--stop]
                             recreate this workspace's cache disk empty (VM stopped)
   cache-disk clean [--subdir cargo-target|cargo-registry|npm|pip|go|claude|t3]... [--yes]
@@ -101,7 +103,7 @@ Images and building:
   boot-test                 boot a hello-world VM in a runner container, report timings
 
 JSON output (scripts, status bars): --json on ls, whoami, workspace ls, requests, denied,
-  policy show, ports, forward ls, mount ls, git-guard [ls], disk ls, cache ls, doctor, version
+  policy show, ports, forward ls, mount ls, git-guard [ls], disk ls, prune, cache ls, doctor, version
 `)
 	os.Exit(2)
 }
@@ -176,6 +178,8 @@ func main() {
 		err = cmdPauseResume(ctx, os.Args[1], os.Args[2:])
 	case "disk":
 		err = cmdDisk(ctx, os.Args[2:])
+	case "prune":
+		err = cmdPrune(ctx, os.Args[2:])
 	case "cache-disk":
 		err = cmdCacheDisk(ctx, os.Args[2:])
 	case "__hostd":

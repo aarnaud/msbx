@@ -187,3 +187,80 @@ func (s *Store) cached(ref string) *dockerrt.ImageInfo {
 	}
 	return nil
 }
+
+// Disk is one root disk in the store, as Disks finds it.
+type Disk struct {
+	Hex   string              // image ID without "sha256:"
+	Path  string              // <data>/rootfs/<hex>.ext4
+	Image *dockerrt.ImageInfo // nil: no metadata (build interrupted, or older msbx)
+}
+
+// ID is the image ID the disk was built from.
+func (d Disk) ID() string { return "sha256:" + d.Hex }
+
+// Matches reports whether ref (an image ID or repo digest) names this disk.
+func (d Disk) Matches(ref string) bool {
+	if ref == d.ID() {
+		return true
+	}
+	if d.Image != nil {
+		for _, r := range d.Image.RepoDigests {
+			if r == ref {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Disks lists the root disks under dataDir.
+func Disks(dataDir string) ([]Disk, error) {
+	dir := filepath.Join(dataDir, "rootfs")
+	ms, err := filepath.Glob(filepath.Join(dir, "*.ext4"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Disk
+	for _, p := range ms {
+		hex := strings.TrimSuffix(filepath.Base(p), ".ext4")
+		if len(hex) != 64 {
+			continue
+		}
+		d := Disk{Hex: hex, Path: p}
+		if b, err := os.ReadFile(filepath.Join(dir, hex+".json")); err == nil {
+			var rf Rootfs
+			if json.Unmarshal(b, &rf) == nil {
+				d.Image = &rf.Image
+			}
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// ErrBusy: a build of that image holds the disk's lock.
+var ErrBusy = errors.New("being built")
+
+// Remove deletes a root disk and its metadata, unless a build holds the
+// lock (ErrBusy). The lock file stays: unlinking it while a builder waits
+// on it would let a second builder of the same image start on a new one.
+func Remove(dataDir, hex string) error {
+	dir := filepath.Join(dataDir, "rootfs")
+	lp := filepath.Join(dir, hex+".lock")
+	lock, err := os.OpenFile(lp, os.O_CREATE|os.O_RDWR, 0o660)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return ErrBusy
+	}
+	// The metadata first: a disk without it is still found by ID, never
+	// the other way round.
+	for _, p := range []string{filepath.Join(dir, hex+".json"), filepath.Join(dir, hex+".ext4")} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}

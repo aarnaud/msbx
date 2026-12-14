@@ -970,6 +970,16 @@ guest npm/pip/uv/go/cargo/apt ──► 10.233.0.1:8080 (netd "front", per VM)
 ### Commands
 - `msbx disk ls`: every msbx disk with apparent and allocated size, plus host
   free space and the floor.
+- `msbx prune [--dry-run] [--yes] [--json]`: deletes what nothing uses. A root disk
+  (`rootfs/<image id>.ext4`) is kept while a registered workspace is pinned to its
+  image (by ID or repo digest), a VM last ran it by digest (`vms/<key>/image`), or a
+  running VM (workspace or `msbx run`, label `msbx.image`) uses it; a build in progress
+  holds its lock, and prune skips it. `vms/<key>` and `cache/<key>` go when no
+  registered workspace (key or v3 id) owns them, no VM runs from them, and they are
+  over an hour old; an unregistered v3 VM whose workspace directory still exists is
+  kept (`msbx rm --target`). `tmp/` build leftovers go too. If the running VMs cannot
+  be listed, nothing is pruned. Images stay in Docker (`docker image prune`), and
+  workspaces whose directory is gone are `msbx workspace prune`.
 - `msbx cache-disk reset [--yes] [--stop]`: refuses while the VM runs
   unless given `--stop`. Never deletes a disk attached to a running VM. It recreates the
   disk empty with the runner's mkfs (tool container, no network).
