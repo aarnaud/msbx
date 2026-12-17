@@ -178,6 +178,17 @@ buffers. Consequences:
 - Guest memory cannot be merged by KSM (`mergeable` stays off) and is not
   swapped like anonymous memory; the balloon with free page reporting is how
   memory goes back to the host.
+- Every VM gets `balloon{size: 0, free_page_reporting: true}`. The balloon is never
+  inflated. The guest (CONFIG_PAGE_REPORTING) reports free 2 MiB blocks, and CH v55
+  punches them out of the memfd with `fallocate(PUNCH_HOLE)` (MAP_SHARED file-backed
+  regions, `virtio-devices/src/balloon.rs`), so virtiofsd's mapping loses them too.
+  The page cache is never free, hence `msbx reclaim`: a guest op (`reclaim`) runs `sync`,
+  `drop_caches=3` and `compact_memory`, and the CLI waits until the host figure settles.
+- Measure (runner `usageWatch`, `status` → `usage`): the processes of the runner's pid
+  namespace are this VM's. Host memory = CH's `RssShmem` (guest RAM resident, counted once)
+  + `RssAnon` of every process. CPU = utime+stime deltas over 2 s. The guest's own
+  view comes from `vm.balloon-stats` (stats virtqueue, always negotiated).
+  Host page cache of the disk files (no O_DIRECT) is not counted.
 - Any process able to open the memfd (only the VMM and virtiofsd hold it)
   could tamper with the guest. Neither exposes it.
 

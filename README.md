@@ -141,6 +141,14 @@ sparse and trimmed; the VM pauses if the host's free space drops below
 images no workspace uses any more (old `msbx-base` builds) and VM disks no
 registered workspace owns. `msbx help` lists every command.
 
+Memory: `msbx ls` shows each VM's host CPU (percent of one CPU, last 2 s) and the host
+memory it holds, out of its configured size (`--mem`). The guest gives back memory it
+frees (free page reporting, 2 MiB blocks), but Linux keeps the page cache. `msbx reclaim`
+(`--all` for every running VM) drops the guest's page cache and compacts its memory, then
+reports the host figure before and after. Processes keep their memory; file reads are slower
+for a while. A VM started before this version keeps what it touched (marked `*` in `msbx ls`)
+until it restarts.
+
 Your own settings: in `~/.config/msbx/config.yaml` (never in a repository's
 `.msbx.yaml`), list what a VM gets of your home. The list is copied one way at every
 start; secrets are refused and settings sanitized:
@@ -195,7 +203,8 @@ as the text output:
 
 | Command | JSON |
 |---|---|
-| `msbx ls --json` | every VM: `name`, `workspace_id`, `key`, `vm_id`, `state` (`stopped`, `running`, `paused`...), `space_paused`, `sessions`, `pending_requests`, `upper_used`/`upper_size`, `ssh_host`, `workspace` |
+| `msbx ls --json` | every VM: `name`, `workspace_id`, `key`, `vm_id`, `state` (`stopped`, `running`, `paused`...), `space_paused`, `sessions`, `pending_requests`, `upper_used`/`upper_size`, `ssh_host`, `workspace`, `usage` (`cpu_pct`, `mem_bytes`, `guest_resident`, `mem_size`, `free_page_reporting`, `guest`: `total`/`free`/`available`/`cache`) |
+| `msbx reclaim [--all] --json` | per VM: `guest` (`before`/`after` meminfo), `host_before`/`host_after`, `error` |
 | `msbx whoami --json` | this workspace: ids, `running`, `runtime`, `policy`, `identity`, `trust_pending` |
 | `msbx workspace ls --json` | the registry: `name`, `workspace_id`, `key`, `created_at`, `path`, `path_gone` |
 | `msbx requests [--all] --json` | access requests, with `target`, `status`, `addrs`, `notes`, `denied_last_hour`; `reason` is untrusted agent text |

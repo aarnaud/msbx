@@ -270,7 +270,10 @@ type vmRow struct {
 	Workspace       string `json:"workspace"`
 	WorkspaceGone   bool   `json:"workspace_gone"`
 	Legacy          bool   `json:"legacy,omitempty"` // unregistered v3 VM
-	hvState         string // the hypervisor's spelling (text output)
+	// Usage: host CPU and memory of the VM; null when stopped, or when its
+	// runner predates the measure.
+	Usage   *proto.Usage `json:"usage"`
+	hvState string       // the hypervisor's spelling (text output)
 }
 
 func cmdLs(ctx context.Context, args []string) error {
@@ -303,6 +306,7 @@ func cmdLs(ctx context.Context, args []string) error {
 			r.State = "running"
 			if st, err := control(filepath.Join(base, id), "status", time.Second); err == nil {
 				r.hvState = st.State
+				r.Usage = st.Usage
 				if st.State != "" {
 					r.State = strings.ToLower(st.State)
 				}
@@ -356,7 +360,7 @@ func cmdLs(ctx context.Context, args []string) error {
 		return printJSON(rows)
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tWORKSPACE_ID\tVM_ID\tSTATE\tSESSIONS\tUPPER (used/size)\tSSH\tWORKSPACE")
+	fmt.Fprintln(tw, "NAME\tWORKSPACE_ID\tVM_ID\tSTATE\tSESSIONS\tCPU\tMEM (host/size)\tUPPER (used/size)\tSSH\tWORKSPACE")
 	for _, r := range rows {
 		state, sessions := r.State, "-"
 		if r.hvState != "" {
@@ -380,9 +384,16 @@ func cmdLs(ctx context.Context, args []string) error {
 		if vmid == "" {
 			vmid = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, wsid, vmid, state, sessions, diskUsage(filepath.Join(dd, "vms", r.Key, "upper.ext4")), r.SSHHost, wsl)
+		cpu, mem := usageCols(r.Usage)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, wsid, vmid, state, sessions, cpu, mem, diskUsage(filepath.Join(dd, "vms", r.Key, "upper.ext4")), r.SSHHost, wsl)
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if n := lsUsageNote(rows); n != "" {
+		fmt.Println(n)
+	}
+	return nil
 }
 
 // diskUsage: allocated / apparent size of a sparse disk file.

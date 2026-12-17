@@ -185,6 +185,32 @@ type SpaceState struct {
 	Since  time.Time `json:"since,omitempty"`
 }
 
+// Usage: what one VM costs the host, measured by its runner over every
+// process of the VM (cloud-hypervisor, virtiofsd, netd, the runner).
+type Usage struct {
+	// CPUPct: percent of one host CPU over the last ~2 s (200 = two CPUs
+	// busy); null until two samples exist.
+	CPUPct *float64 `json:"cpu_pct"`
+	// MemBytes: host RAM held: GuestResident + private memory of the processes.
+	MemBytes int64 `json:"mem_bytes"`
+	// GuestResident: guest RAM pages the host holds now (touched and not
+	// given back); at most MemSize.
+	GuestResident int64 `json:"guest_resident"`
+	MemSize       int64 `json:"mem_size"` // configured guest RAM
+	// FreePageReporting: the guest gives freed memory back to the host (a VM
+	// started before msbx had it keeps everything it touched).
+	FreePageReporting bool      `json:"free_page_reporting"`
+	Guest             *GuestMem `json:"guest,omitempty"` // the guest's own view (balloon statistics)
+}
+
+// GuestMem: guest memory as the guest kernel sees it, in bytes.
+type GuestMem struct {
+	Total     int64 `json:"total"`
+	Free      int64 `json:"free"`
+	Available int64 `json:"available"`
+	Cache     int64 `json:"cache"` // page cache (what msbx reclaim drops)
+}
+
 type ControlResponse struct {
 	OK        bool               `json:"ok"`
 	Error     string             `json:"error,omitempty"`
@@ -192,6 +218,7 @@ type ControlResponse struct {
 	TimingsMs map[string]float64 `json:"timings_ms,omitempty"`
 	Data      json.RawMessage    `json:"data,omitempty"` // op-specific payload
 	Space     *SpaceState        `json:"space,omitempty"`
+	Usage     *Usage             `json:"usage,omitempty"` // status: host CPU and memory
 }
 
 // IdentitySocket: in the VM's run dir (/run/msbx in the runner). The host

@@ -49,6 +49,7 @@ const (
 	OpTrim       = "trim"        // fstrim every read-write disk now
 	OpCacheClean = "cache-clean" // empty cache-disk subdirectories (Subdirs; all if empty), then trim
 	OpGrowFS     = "growfs"      // grow the ext4 on disk Name to its (resized) device
+	OpReclaim    = "reclaim"     // drop the page cache and compact memory, so it goes back to the host
 	// OpHomeSync: the host's home profile, a tar streamed as Stdin frames
 	// after the agent's first OK (an empty frame ends it); the agent answers
 	// again once it is installed.
@@ -130,6 +131,22 @@ type Response struct {
 	Disks    []DiskUsage  `json:"disks,omitempty"`
 	Bytes    uint64       `json:"bytes,omitempty"` // cache-clean: freed; growfs: new size
 	SSH      *SSHInfo     `json:"ssh,omitempty"`
+	Reclaim  *Reclaim     `json:"reclaim,omitempty"`
+}
+
+// MemInfo: the guest's /proc/meminfo, in bytes.
+type MemInfo struct {
+	Total     int64 `json:"total"`
+	Free      int64 `json:"free"`
+	Available int64 `json:"available"`
+	Cache     int64 `json:"cache"` // Buffers + Cached
+}
+
+// Reclaim: guest memory before and after a reclaim.
+type Reclaim struct {
+	Before MemInfo `json:"before"`
+	After  MemInfo `json:"after"`
+	Ms     float64 `json:"ms"`
 }
 
 // Port is a TCP socket listening in the guest.

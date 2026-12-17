@@ -439,6 +439,11 @@ func boot(args []string) (rep bootReport) {
 		Vsock:   &chapi.VsockConfig{Cid: proto.GuestCID, Socket: vsockSock},
 		Serial:  &chapi.ConsoleConfig{Mode: "Off"},
 		Console: &chapi.ConsoleConfig{Mode: "File", File: o.consoleLog},
+		// Free page reporting: the guest hands back memory it frees (2 MiB
+		// blocks, a few seconds later) and CH punches it out of the memfd.
+		// Without it the host keeps every page the guest ever touched. The
+		// balloon itself stays empty; its statistics feed msbx ls.
+		Balloon: &chapi.BalloonConfig{Size: 0, FreePageReporting: true},
 	}
 	if err := api.Create(bootCtx, cfg); err != nil {
 		return fail(ctxErr(err))
@@ -503,6 +508,10 @@ func boot(args []string) (rep bootReport) {
 		}
 		cancelReady()
 		sup = &supervisor{api: api, runDir: o.runDir, vsock: bridgeSock, timings: rep.TimingsMs, stop: stopReq, space: space}
+		sup.usage = newUsageWatch(ch.Process.Pid, api, o.memMiB<<20, cfg.Balloon != nil && cfg.Balloon.FreePageReporting)
+		uCtx, uCancel := context.WithCancel(context.Background())
+		defer uCancel()
+		go sup.usage.run(uCtx)
 		if space != nil {
 			space.setVsock(bridgeSock)
 		}

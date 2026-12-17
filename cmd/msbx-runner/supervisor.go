@@ -34,6 +34,7 @@ type supervisor struct {
 	stop    chan<- struct{}
 	acc     *accessCtl  // nil without a guest network
 	space   *spaceWatch // nil when the free-space guard is off
+	usage   *usageWatch
 
 	mu  sync.Mutex
 	lns []net.Listener
@@ -159,6 +160,7 @@ func (s *supervisor) control(c net.Conn) {
 				break
 			}
 			resp.OK, resp.State, resp.TimingsMs, resp.Space = true, info.State, s.timings, s.space.state()
+			resp.Usage = s.usage.usage()
 		case "stop":
 			select {
 			case s.stop <- struct{}{}:

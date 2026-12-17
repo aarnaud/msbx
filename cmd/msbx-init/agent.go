@@ -182,6 +182,13 @@ func (a *agent) handle(f *os.File) {
 			return
 		}
 		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Bytes: n, Disks: diskUsage()})
+	case session.OpReclaim:
+		r, err := reclaimMemory()
+		if err != nil {
+			_ = conn.WriteJSON(session.FrameCtrl, session.Response{Error: err.Error()})
+			return
+		}
+		_ = conn.WriteJSON(session.FrameCtrl, session.Response{OK: true, Reclaim: r})
 	case session.OpGrowFS:
 		n, err := growFS(req.Name)
 		if err != nil {

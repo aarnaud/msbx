@@ -32,7 +32,9 @@ Workspace VM (phases a-d):
   stop                      shut the workspace VM down (disks are kept)
   pause | resume            freeze / thaw the workspace VM (resume sets the guest clock)
   rm [--purge]              stop it and delete its disks (--purge: also the cache disk)
-  ls                        list msbx VMs (name, short workspace_id, vm_id)
+  ls                        list msbx VMs (name, short workspace_id, vm_id, host CPU and memory)
+  reclaim [--all]           drop the guest's page cache so its memory goes back to the host
+                            (--all: every running VM)
   whoami                    name, workspace_id, host_id, vm_id, runtime, identity, policy preset
   workspace ls | rename NAME | rebind WORKSPACE_ID NEW_PATH | forget WORKSPACE_ID | prune
                             the workspace registry (a new path is a new workspace)
@@ -102,7 +104,7 @@ Images and building:
   host-setup [IMAGE] [USER] runtime: host: install the runner filesystem and the sudoers rule (admin, once)
   boot-test                 boot a hello-world VM in a runner container, report timings
 
-JSON output (scripts, status bars): --json on ls, whoami, workspace ls, requests, denied,
+JSON output (scripts, status bars): --json on ls, reclaim, whoami, workspace ls, requests, denied,
   policy show, ports, forward ls, mount ls, git-guard [ls], disk ls, prune, cache ls, doctor, version
 `)
 	os.Exit(2)
@@ -176,6 +178,8 @@ func main() {
 		err = cmdDoctor(ctx, os.Args[2:])
 	case "pause", "resume":
 		err = cmdPauseResume(ctx, os.Args[1], os.Args[2:])
+	case "reclaim":
+		err = cmdReclaim(ctx, os.Args[2:])
 	case "disk":
 		err = cmdDisk(ctx, os.Args[2:])
 	case "prune":

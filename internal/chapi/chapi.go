@@ -121,6 +121,30 @@ func (c *Client) Info(ctx context.Context) (*VmInfo, error) {
 	return &v, nil
 }
 
+// BalloonStats returns the cached virtio-balloon statistics and asks the
+// guest for fresh ones (LastUpdate is 0 before the first report).
+func (c *Client) BalloonStats(ctx context.Context) (*BalloonStatsResponse, error) {
+	var v BalloonStatsResponse
+	if err := c.do(ctx, http.MethodGet, "vm.balloon-stats", nil, &v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+type BalloonStatsResponse struct {
+	BalloonActual int64        `json:"balloon_actual"`
+	LastUpdate    int64        `json:"last_update"` // host unix ms
+	Stats         BalloonStats `json:"stats"`
+}
+
+// BalloonStats: the subset msbx reads; bytes.
+type BalloonStats struct {
+	FreeMemory      int64 `json:"free_memory"`
+	TotalMemory     int64 `json:"total_memory"`
+	AvailableMemory int64 `json:"available_memory"`
+	DiskCaches      int64 `json:"disk_caches"`
+}
+
 // WaitReady polls vmm.ping until the API socket answers or ctx expires.
 func (c *Client) WaitReady(ctx context.Context) error {
 	for {
