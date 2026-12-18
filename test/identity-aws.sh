@@ -81,16 +81,29 @@ check "other paths 404, PUT 405, X-Forwarded-For 403" bash -c 'grep -qx "404 404
 
 # --- SDKs and the CLI ---------------------------------------------------------------------------------
 out=$(G "$a" 'set -e; cd /tmp; [ -d venv ] || { uv venv -q venv && VIRTUAL_ENV=/tmp/venv uv pip install -q boto3 awscli; }
-/tmp/venv/bin/python - <<EOF
-import boto3
+/tmp/venv/bin/python - <<EOF || echo "boto3 snippet failed"
+import boto3, inspect
 s = boto3.Session(); c = s.get_credentials()
 print("boto3", c.method, s.region_name, c.access_key[:8])
-c._protected_refresh(is_mandatory=True)
-print("boto3-refresh", c.get_frozen_credentials().access_key[:8])
+# Forced refresh through botocore private API, which changes between releases:
+# older RefreshableCredentials take is_mandatory; _ResilientRefreshableCredentials
+# (botocore 1.45+) take nothing, expect the lock held, and swallow a failed
+# fetch (cached credentials stay). Record the endpoint fetch to see it succeed.
+fetch, calls = c._refresh_using, []
+def counted():
+    try:
+        d = fetch(); calls.append("ok"); return d
+    except Exception as e:
+        calls.append(type(e).__name__); raise
+c._refresh_using = counted
+f = c._protected_refresh
+with c._refresh_lock:
+    f(is_mandatory=True) if "is_mandatory" in inspect.signature(f).parameters else f()
+print("boto3-refresh", ",".join(calls) or "none", c.get_frozen_credentials().access_key[:8])
 EOF
 /tmp/venv/bin/aws configure list 2>&1 | grep -E "access_key|region"' 2>&1)
 check "boto3: container-role credentials and region ($(grep '^boto3 ' <<<"$out"))" has "^boto3 container-role ca-central-1 ASIASTUB"
-check "boto3: a forced refresh works" has "^boto3-refresh ASIASTUB"
+check "boto3: a forced refresh fetches from the endpoint" has "^boto3-refresh ok ASIASTUB"
 check "AWS CLI: credentials from the container provider" bash -c 'grep -q "access_key.*container-role" <<<"$OUT"'
 gocode='package main
 import ("context"; "fmt"; "github.com/aws/aws-sdk-go-v2/config")
